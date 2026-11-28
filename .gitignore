@@ -1,0 +1,20 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Your own setup (copy the *.example.json files and edit them)
+config.json
+channels.json
+channels.*.json
+!channels.example.json
+settings*.json
+data/
+
+# Runtime output
+*.log
+*.ts
+
+# Personal notes and helpers
+OPTION2_SETUP.md
+add_vm_key.bat

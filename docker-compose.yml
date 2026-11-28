@@ -1,0 +1,15 @@
+services:
+  gameradiosync:
+    build: .
+    image: gameradiosync:latest
+    container_name: gameradiosync
+    restart: unless-stopped
+    ports:
+      - "8766:8766"
+    # Put config.json and channels.json in ./data. Set "public_host" in
+    # channels.json to this Docker host's LAN IP (the address your IPTV
+    # player uses to reach the container).
+    environment:
+      TZ: "America/New_York"
+    volumes:
+      - ./data:/data

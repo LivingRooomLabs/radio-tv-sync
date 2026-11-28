@@ -1,0 +1,29 @@
+{
+  "port": 8766,
+  "public_host": "YOUR_SERVER_IP",
+  "networks": {
+    "ESPN":    "http://YOUR_DISPATCHARR_IP:9191/proxy/ts/stream/CHANNEL-UUID",
+    "ESPN2":   "http://YOUR_DISPATCHARR_IP:9191/proxy/ts/stream/CHANNEL-UUID",
+    "ESPNEWS": "http://YOUR_DISPATCHARR_IP:9191/proxy/ts/stream/CHANNEL-UUID",
+    "ESPNU":   "http://YOUR_DISPATCHARR_IP:9191/proxy/ts/stream/CHANNEL-UUID",
+    "ACCN":    "http://YOUR_DISPATCHARR_IP:9191/proxy/ts/stream/CHANNEL-UUID"
+  },
+  "channels": {
+    "uva": {
+      "name": "UVA + Radio",
+      "number": "9001",
+      "station": "uva",
+      "espn": {"sport": "basketball/mens-college-basketball", "team_id": "258"},
+      "default_network": "ESPN"
+    },
+    "canes": {
+      "name": "Canes + Radio",
+      "number": "9002",
+      "station": "canes",
+      "espn": {"sport": "hockey/nhl", "team_id": "7"},
+      "default_network": "ESPN"
+    }
+  },
+  "start_feed_delay_s": 0,
+  "max_feed_delay_s": 150
+}

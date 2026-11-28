@@ -1,0 +1,21 @@
+{
+  "stations": {
+    "canes": {
+      "name": "Hurricanes - 99.9 The Fan",
+      "url": "https://ais-sa8.cdnstream1.com/2750_64.aac"
+    },
+    "uva": {
+      "name": "Virginia - WINA 98.9/1070",
+      "url": "https://live.amperwave.net/direct/saga-winaamaac-ibc1"
+    }
+  },
+  "devices": {
+    "tv_capture": "Speakers (Steam Streaming Microphone)",
+    "radio_output": "Speakers (Steam Streaming Speakers)"
+  },
+  "auto_pause": true,
+  "media_apps": ["msedge", "chrome", "firefox", "brave", "opera", "vivaldi"],
+  "latency_comp_ms": 0,
+  "buffer_seconds": 300,
+  "port": 8765
+}
