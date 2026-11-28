@@ -1,7 +1,10 @@
 """Saving settings edited in the browser, and testing a stream URL."""
+import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import subprocess
 import tempfile
 import threading
@@ -31,6 +34,33 @@ def update_json(path: Path, fn):
                 pass
             raise
         return data
+
+
+def hash_password(pw, iterations=200_000):
+    salt = secrets.token_hex(16)
+    h = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), iterations).hex()
+    return f"pbkdf2_sha256${iterations}${salt}${h}"
+
+
+def verify_password(pw, stored):
+    try:
+        algo, it, salt, h = stored.split("$")
+        if algo != "pbkdf2_sha256":
+            return False
+        got = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), int(it)).hex()
+        return hmac.compare_digest(got, h)
+    except (ValueError, AttributeError):
+        return False
+
+
+def ensure_json(path: Path, default):
+    """Create a missing config file so a fresh install can start empty and be
+    set up from the settings page."""
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        update_json(path, lambda d: d.update(default))
+        return True
+    return False
 
 
 def check_key(key):

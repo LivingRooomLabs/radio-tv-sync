@@ -29,6 +29,7 @@ import html
 import json
 import os
 import queue
+import re
 import socket
 import subprocess
 import threading
@@ -510,8 +511,55 @@ class App:
         self.lock = threading.RLock()
         self.channels = {k: Channel(k, c, gcfg, main_cfg, log) for k, c in gcfg["channels"].items()}
 
-    def password(self):
-        return os.environ.get("GRS_ADMIN_PASSWORD") or self.gcfg.get("admin_password") or ""
+    # ---- settings password: GRS_ADMIN_PASSWORD, else one chosen on the first
+    # visit to /settings (stored hashed in channels.json)
+    def password_set(self):
+        return bool(os.environ.get("GRS_ADMIN_PASSWORD") or self.gcfg.get("admin_password")
+                    or self.gcfg.get("admin_password_hash"))
+
+    def check_password(self, given):
+        env = os.environ.get("GRS_ADMIN_PASSWORD")
+        if env:
+            return hmac.compare_digest(given.encode(), env.encode())
+        if self.gcfg.get("admin_password_hash"):
+            return configstore.verify_password(given, self.gcfg["admin_password_hash"])
+        if self.gcfg.get("admin_password"):          # older plain-text setting
+            return hmac.compare_digest(given.encode(), self.gcfg["admin_password"].encode())
+        return False
+
+    def set_password(self, pw):
+        if os.environ.get("GRS_ADMIN_PASSWORD"):
+            raise ValueError("the password is set by GRS_ADMIN_PASSWORD; change it there")
+        if not isinstance(pw, str) or len(pw) < 6:
+            raise ValueError("use at least 6 characters")
+        h = configstore.hash_password(pw)
+
+        def upd(d):
+            d["admin_password_hash"] = h
+            d.pop("admin_password", None)
+        with self.lock:
+            configstore.update_json(self.channels_path, upd)
+            self.gcfg["admin_password_hash"] = h
+            self.gcfg.pop("admin_password", None)
+        self.log("settings: password changed")
+
+    def public_host(self):
+        h = self.gcfg.get("public_host", "")
+        if h.upper().startswith("YOUR_"):              # left as in the example file
+            h = ""
+        return os.environ.get("GRS_PUBLIC_HOST") or h or lan_ip()
+
+    def save_general(self, req):
+        host = str(req.get("public_host") or "").strip()
+        if host and not re.match(r"^[A-Za-z0-9.\-]+$", host):
+            raise ValueError("server address: an IP address or host name, without http://")
+
+        def upd(d):
+            d["public_host"] = host
+        with self.lock:
+            configstore.update_json(self.channels_path, upd)
+            self.gcfg["public_host"] = host
+        self.log(f"settings: playlist address {host or '(automatic)'}")
 
     def snapshot(self):
         with self.lock:
@@ -533,7 +581,12 @@ class App:
                 dispatcharr_epg=self.gcfg.get("dispatcharr_epg", ""),
                 epg_effective=lookup.epg_url(self.gcfg) or "",
                 sports=lookup.SPORTS,
-                password_set=bool(self.password()))
+                public_host=self.gcfg.get("public_host", ""),
+                public_host_env=os.environ.get("GRS_PUBLIC_HOST", ""),
+                public_host_effective=self.public_host(),
+                in_docker=os.path.exists("/.dockerenv"),
+                password_set=self.password_set(),
+                password_env=bool(os.environ.get("GRS_ADMIN_PASSWORD")))
 
     # ---- stations
     def save_station(self, req):
@@ -667,7 +720,7 @@ def _esc(s):
     return html.escape(str(s if s is not None else "-"))
 
 
-def make_server(app, host, port, ip):
+def make_server(app, host, port):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -685,17 +738,21 @@ def make_server(app, host, port, ip):
         def _json(self, obj, code=200):
             self._send(json.dumps(obj).encode(), "application/json", code)
 
-        def _authed(self):
-            pw = app.password()
-            if not pw:
-                return True
+        def _authed(self, setup_ok=False):
+            """Settings need the password. Until one exists, only the page itself
+            and the call that creates the password are open."""
+            if not app.password_set():
+                if setup_ok:
+                    return True
+                self._json({"error": "Create a settings password first.", "setup": True}, 403)
+                return False
             h = self.headers.get("Authorization", "")
             if h.startswith("Basic "):
                 try:
                     given = base64.b64decode(h[6:]).decode().split(":", 1)[-1]
                 except Exception:
                     given = ""
-                if hmac.compare_digest(given.encode(), pw.encode()):
+                if app.check_password(given):
                     return True
             self._send(b"Password required", "text/plain", 401,
                        [("WWW-Authenticate", 'Basic realm="Radio TV Sync settings"')])
@@ -704,6 +761,7 @@ def make_server(app, host, port, ip):
         def do_GET(self):
             path, _, qs = self.path.partition("?")
             q = urllib.parse.parse_qs(qs)
+            ip = app.public_host()
             if path in ("/channels.m3u", "/playlist.m3u"):
                 lines = ["#EXTM3U"]
                 for k, c in app.snapshot():
@@ -754,17 +812,20 @@ def make_server(app, host, port, ip):
                         f"<p>Playlist for your IPTV player: <a style='color:#8cf' "
                         f"href='/channels.m3u'>http://{ip}:{port}/channels.m3u</a> &middot; "
                         "<a style='color:#8cf' href='/settings'>Settings</a></p>"
-                        + "".join(rows))
+                        + ("".join(rows) or "<p>No channels yet. Open <a style='color:#8cf' "
+                                            "href='/settings'>Settings</a> to set them up.</p>"))
                 self._send(page.encode(), "text/html; charset=utf-8")
             elif path == "/settings":
-                if self._authed():
+                if self._authed(setup_ok=True):
                     self._send(SETTINGS_PAGE, "text/html; charset=utf-8")
             elif path.startswith("/api/settings") or path.startswith("/api/lookup"):
-                if not self._authed():
+                if not self._authed(setup_ok=path == "/api/settings"):
                     return
                 try:
                     if path == "/api/settings":
-                        self._json(app.settings())
+                        # before a password exists, say only that it's needed
+                        self._json(app.settings() if app.password_set()
+                                   else dict(password_set=False, password_env=False))
                     elif path == "/api/lookup/dispatcharr":
                         self._json(app.dispatcharr_channels(bool(q.get("refresh"))))
                     elif path == "/api/lookup/teams":
@@ -782,7 +843,7 @@ def make_server(app, host, port, ip):
             path = self.path.split("?")[0]
             if not path.startswith("/api/settings/"):
                 return self.send_error(404)
-            if not self._authed():
+            if not self._authed(setup_ok=path == "/api/settings/password"):
                 return
             # A JSON body can't be sent cross-site without CORS, so this blocks
             # other web pages from posting here.
@@ -804,6 +865,10 @@ def make_server(app, host, port, ip):
                         app.save_channel(req)
                 elif what == "networks":
                     app.save_networks(req)
+                elif what == "general":
+                    app.save_general(req)
+                elif what == "password":
+                    app.set_password(req.get("password"))
                 elif what == "test-stream":
                     ok, detail = configstore.probe_stream(req.get("url"))
                     return self._json(dict(ok=ok, detail=detail))
@@ -827,6 +892,12 @@ def main():
     ap.add_argument("--radio-url", action="append", default=[], metavar="STATION=URL",
                     help="override a station's stream (testing)")
     args = ap.parse_args()
+    # A fresh install starts with no config: create empty files and set
+    # everything up from the settings page.
+    for path, default in ((args.config, {"stations": {}}),
+                          (args.channels, {"port": 8766, "channels": {}, "networks": {}})):
+        if configstore.ensure_json(path, default):
+            print(f"Created {path}", flush=True)
     main_cfg = json.loads(args.config.read_text())
     main_cfg.setdefault("stations", {})
     gcfg = json.loads(args.channels.read_text())
@@ -846,13 +917,13 @@ def main():
     app = App(main_cfg, gcfg, args.config, args.channels, log)
     for c in app.channels.values():
         c.start_engine()          # radio starts buffering now, before anyone tunes in
-    # Address put in the playlist. In Docker the container's own IP is useless to
-    # your IPTV player, so set GRS_PUBLIC_HOST (or "public_host" in channels.json).
-    ip = os.environ.get("GRS_PUBLIC_HOST") or gcfg.get("public_host") or lan_ip()
-    srv = make_server(app, "0.0.0.0", port, ip)
+    # Address put in the playlist (Settings, GRS_PUBLIC_HOST or "public_host").
+    # In Docker the container's own IP is useless to your IPTV player.
+    ip = app.public_host()
+    srv = make_server(app, "0.0.0.0", port)
     print(f"\nRadio Sync channels running.\n  Status:   http://{ip}:{port}/\n"
           f"  Settings: http://{ip}:{port}/settings"
-          f"{'' if app.password() else '  (no password set)'}\n"
+          f"{'' if app.password_set() else '  (open it to create a password)'}\n"
           f"  Playlist: http://{ip}:{port}/channels.m3u\nCtrl+C to quit.\n", flush=True)
     try:
         srv.serve_forever()

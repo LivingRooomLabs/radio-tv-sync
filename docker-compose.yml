@@ -1,18 +1,22 @@
 services:
   gameradiosync:
+    # Pulls the published image. In a clone of the repo, `docker compose build`
+    # builds it from source instead.
+    image: ghcr.io/livingrooomlabs/radio-tv-sync:latest
     build: .
-    image: gameradiosync:latest
     container_name: gameradiosync
     restart: unless-stopped
     ports:
       - "8766:8766"
-    # Put config.json and channels.json in ./data. Set "public_host" in
-    # channels.json to this Docker host's LAN IP (the address your IPTV
-    # player uses to reach the container).
     environment:
       TZ: "America/New_York"
-      # Password for the settings page at http://HOST:8766/settings
-      # (any user name). Without it, anyone on your network can change settings.
+      # This machine's LAN address, which your IPTV player uses to reach the
+      # channels. You can also set it on the settings page.
+      GRS_PUBLIC_HOST: ""
+      # Optional. Without it, the settings page asks you to create a password
+      # on your first visit.
       GRS_ADMIN_PASSWORD: ""
+    # Settings and channel files live here. They are created on first start;
+    # set everything up at http://THIS-MACHINE:8766/settings
     volumes:
       - ./data:/data

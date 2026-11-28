@@ -60,9 +60,20 @@
 <body>
 <main>
   <header><h1>Radio TV Sync settings</h1><a href="/">Status</a></header>
-  <div id="pwBanner" class="banner hidden">No settings password is set, so anyone on your network
-    can change these. Set <code>GRS_ADMIN_PASSWORD</code> (Docker) or <code>"admin_password"</code>
-    in channels.json, then restart.</div>
+  <div id="setup" class="card hidden">
+    <div class="title" style="font-weight:600;margin-bottom:6px">Create a settings password</div>
+    <div class="sub">Anyone on your network can open this page, so choose a password first.
+      After saving, your browser asks for it: any user name works.</div>
+    <div class="grid">
+      <div><label for="pw1">Password (6+ characters)</label><input id="pw1" type="password" autocomplete="new-password"></div>
+      <div><label for="pw2">Again</label><input id="pw2" type="password" autocomplete="new-password"></div>
+    </div>
+    <div class="note" id="setupNote"></div>
+    <div class="actions"><button class="primary" id="setPw">Save password</button></div>
+  </div>
+
+  <div id="main" class="hidden">
+  <div id="hostBanner" class="banner hidden"></div>
 
   <h2>Channels</h2>
   <div id="channels"></div>
@@ -92,6 +103,20 @@
       <button id="reloadM3u">Reload channel list</button>
       <button class="primary" id="saveNets">Save TV source</button>
     </div>
+  </div>
+
+  <h2>Server</h2>
+  <div class="card">
+    <label for="host">This server's address on your network (used in the playlist)</label>
+    <input id="host" placeholder="e.g. 192.168.1.50">
+    <div class="sub" id="hostNote" style="margin-top:6px"></div>
+    <div class="actions"><button class="primary" id="saveHost">Save address</button></div>
+    <div id="pwChange">
+      <label style="margin-top:16px" for="pwNew">New settings password</label>
+      <input id="pwNew" type="password" autocomplete="new-password" placeholder="6+ characters">
+      <div class="actions"><button id="changePw">Change password</button></div>
+    </div>
+  </div>
   </div>
 </main>
 <datalist id="dispatcharrList"></datalist>
@@ -371,13 +396,51 @@ $("saveNets").onclick = async () => {
 };
 
 // ----------------------------------------------------------------
-function render() {
-  $("pwBanner").classList.toggle("hidden", S.password_set);
-  renderChannels(); renderStations(); renderNets();
+function renderServer() {
+  $("host").value = S.public_host && !/^YOUR_/i.test(S.public_host) ? S.public_host : "";
+  $("host").disabled = !!S.public_host_env;
+  $("saveHost").disabled = !!S.public_host_env;
+  $("hostNote").textContent = S.public_host_env
+    ? "Set by GRS_PUBLIC_HOST: " + S.public_host_env
+    : "Playlist: http://" + S.public_host_effective + ":" + location.port + "/channels.m3u"
+      + ($("host").value ? "" : " (detected automatically)");
+  const needHost = S.in_docker && !S.public_host_env && !$("host").value;
+  $("hostBanner").classList.toggle("hidden", !needHost);
+  $("hostBanner").textContent = needHost
+    ? "Running in Docker: set this server's LAN address under Server (below) so your IPTV player can reach the channels." : "";
+  $("pwChange").classList.toggle("hidden", S.password_env);
 }
 
+function render() {
+  const setup = !S.password_set;
+  $("setup").classList.toggle("hidden", !setup);
+  $("main").classList.toggle("hidden", setup);
+  if (setup) return;
+  renderChannels(); renderStations(); renderNets(); renderServer();
+}
+
+$("setPw").onclick = async () => {
+  const a = $("pw1").value, b = $("pw2").value, note = $("setupNote");
+  if (a !== b) { note.className = "note bad"; note.textContent = "The passwords don't match."; return; }
+  try {
+    await api("/api/settings/password", { password: a });
+    note.className = "note ok"; note.textContent = "Saved. Reloading: sign in with the new password (any user name).";
+    setTimeout(() => location.reload(), 1200);
+  } catch (e) { note.className = "note bad"; note.textContent = e.message; }
+};
+$("saveHost").onclick = () => save("/api/settings/general", { public_host: $("host").value.trim() },
+                                    "Address saved. Refresh the playlist in your IPTV player.");
+$("changePw").onclick = async () => {
+  if (await save("/api/settings/password", { password: $("pwNew").value }, "Password changed.")) {
+    $("pwNew").value = ""; setTimeout(() => location.reload(), 1200);
+  }
+};
+
 (async () => {
-  try { S = await api("/api/settings"); render(); loadDispatcharr(false); }
+  try {
+    S = await api("/api/settings"); render();
+    if (S.password_set) loadDispatcharr(false); else $("pw1").focus();
+  }
   catch (e) { document.querySelector("main").append(h("div", { class: "banner" }, "Couldn't load settings: " + e.message)); }
 })();
 </script>

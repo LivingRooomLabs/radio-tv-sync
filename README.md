@@ -61,32 +61,41 @@ The video is passed through untouched. The output has:
 
 ### Setup
 
-1. **Get the code** onto your Docker host:
+You need Docker and a Dispatcharr server. No other files are needed: the
+published image is pulled from `ghcr.io/livingrooomlabs/radio-tv-sync` (amd64
+and arm64).
+
+1. **Get the compose file** onto your Docker host, in a new folder:
    ```sh
-   git clone https://github.com/LivingRooomLabs/radio-tv-sync.git
-   cd radio-tv-sync
-   mkdir data
-   cp config.example.json data/config.json
-   cp channels.example.json data/channels.json
+   mkdir radio-tv-sync && cd radio-tv-sync
+   curl -O https://raw.githubusercontent.com/LivingRooomLabs/radio-tv-sync/main/docker-compose.yml
    ```
-2. **Edit `data/channels.json`:** set **`public_host`** to your Docker host's LAN
-   IP (what your IPTV player uses to reach the app), and **`dispatcharr_m3u`** to
-   Dispatcharr's playlist, `http://DISPATCHARR:9191/output/m3u`.
-3. **Set a settings password** in `docker-compose.yml` (`GRS_ADMIN_PASSWORD`).
-4. **Start it:**
+   Or clone the repo (`git clone https://github.com/LivingRooomLabs/radio-tv-sync.git`)
+   to build the image yourself with `docker compose build`.
+2. **Start it:**
    ```sh
    docker compose up -d
    ```
-5. **Open the settings page** at `http://HOST:8766/settings` and set up your
-   teams and stations (see [Settings page](#settings-page)). You can also edit
-   `data/config.json` and `data/channels.json` by hand.
-6. **Add the playlist** `http://HOST:8766/channels.m3u` to your IPTV player.
+   On first start it creates empty settings files in `./data`.
+3. **Open the settings page** at `http://HOST:8766/settings`, where HOST is your
+   Docker host's LAN address. **Create a settings password** when it asks (any
+   user name works when your browser asks for it later).
+4. **Fill in the settings** (see [Settings page](#settings-page)):
+   - **Server:** your Docker host's LAN address, which goes in the playlist so
+     your IPTV player can reach the channels.
+   - **TV source:** Dispatcharr's playlist, `http://DISPATCHARR:9191/output/m3u`.
+   - **Radio stations:** see [Finding radio stream URLs](#finding-radio-stream-urls).
+   - **Channels:** one per team.
+5. **Add the playlist** `http://HOST:8766/channels.m3u` to your IPTV player.
    - In Channels DVR: **Settings → Sources → Add Source → Custom Channels**, format
      **MPEG-TS**, and choose to prefer channel numbers from the M3U.
-7. **Check the status page** at `http://HOST:8766/`, which also works on a
+6. **Check the status page** at `http://HOST:8766/`, which also works on a
    phone. Tune the channel a few minutes before the game; it shows **Listening
    for a match** and then **Synced**, usually within a minute or two of game
    action.
+
+To update later: `docker compose pull && docker compose up -d`. Your settings
+in `./data` are kept.
 
 ### Settings page
 
@@ -102,9 +111,35 @@ The video is passed through untouched. The output has:
   channel using it.
 - **TV source:** the Dispatcharr playlist and guide URLs, and any network
   mappings (below).
+- **Server:** the address used in the playlist, and the settings password.
 
-The page has no password unless you set one: `GRS_ADMIN_PASSWORD` in the
-environment, or `"admin_password"` in `channels.json`. Any user name works.
+The settings page always needs a password. You create it on your first visit,
+and it's stored hashed in `data/channels.json`. To set it from Docker instead,
+put it in `GRS_ADMIN_PASSWORD` in `docker-compose.yml`. Forgot it? Delete the
+`admin_password_hash` line from `data/channels.json` and restart; the page asks
+for a new one. The status page, playlist and channel streams don't need the
+password, so IPTV players can reach them.
+
+### Finding radio stream URLs
+
+A station's stream URL is the direct link to its audio, not the web page with
+the player on it. It usually ends in `.aac`, `.mp3` or `.m3u8`, or has `/stream`
+or `/live` in it. Some ways to find one:
+
+- **Team radio networks.** Many teams' websites have a "Listen live" or radio
+  page. These streams are often the most reliable source, since local stations
+  sometimes black out game audio online.
+- **The station's own site.** Open its "Listen live" player, then your browser's
+  developer tools (F12) → **Network** tab, filter by **Media**, and press play.
+  The request that keeps downloading is the stream; copy its URL.
+- **Directories:** [radio-browser.info](https://www.radio-browser.info/) lists
+  direct stream URLs for many stations.
+- **Streaming platforms** such as iHeartRadio, Audacy or TuneIn often don't
+  publish a direct URL, and their links can expire. Check whether the station
+  also has its own stream.
+
+Paste the URL into **Radio stations** on the settings page and press **Test
+stream**. If it plays there, the app can use it.
 
 ### How games are matched to channels
 
@@ -191,11 +226,12 @@ The sport path is the part of the ESPN API path, for example:
 
 ### Running without Docker
 
-You need Python 3.11+ and ffmpeg on the PATH. Then:
+You need Python 3.11+ and ffmpeg on the PATH. Then (settings files are created
+next to the code on first start):
 
 ```sh
 pip install -r requirements-channel.txt
-python -m radiosync.channel --config config.json --channels channels.json
+python -m radiosync.channel
 ```
 
 On Windows, `start_channels.bat` does the same thing from a `.venv` folder.
@@ -221,7 +257,8 @@ Phone browser ──► remote page (station, volume, status)
 1. **Two virtual audio devices.**
    - [VB-Audio Virtual Cable](https://vb-audio.com/Cable/) works, or Steam's
      "Steam Streaming Microphone/Speakers" if Steam is installed.
-   - Put their names in `config.json` under `devices`:
+   - Clone the repo, copy `config.example.json` to `config.json`, and put the
+     devices' names in it under `devices`:
      - **`tv_capture`:** the device the browser plays into.
      - **`radio_output`:** the device the app plays the radio to.
 2. **Route the browser's sound** to `tv_capture`: **Windows Settings → System →
