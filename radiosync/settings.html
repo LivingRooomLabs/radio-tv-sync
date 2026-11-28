@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e1116">
+<title>Radio TV Sync settings</title>
+<style>
+  :root {
+    --bg: #0e1116; --card: #171b22; --line: #262c36; --text: #e8ebf0; --dim: #8a93a3;
+    --accent: #5aa9ff; --ok: #3ccf8e; --warn: #f2b84b; --bad: #ff6b6b; --field: #0b0e13;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 16px 16px 60px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 4px 0 14px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .8px; color: var(--dim);
+       font-weight: 600; margin: 26px 0 10px; }
+  a { color: var(--accent); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+          padding: 14px; margin-bottom: 10px; }
+  .item-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .item-head .title { font-weight: 600; flex: 1; min-width: 160px; }
+  .sub { color: var(--dim); font-size: 13px; overflow-wrap: anywhere; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; margin-top: 12px; }
+  .grid .full { grid-column: 1 / -1; }
+  @media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
+  label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
+  input, select { width: 100%; font: inherit; color: var(--text); background: var(--field);
+                  border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; min-height: 40px; }
+  input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  button { font: inherit; color: var(--text); background: #222833; border: 1px solid var(--line);
+           border-radius: 8px; padding: 8px 14px; min-height: 40px; cursor: pointer; }
+  button:hover { border-color: #3a4352; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #06121f; font-weight: 600; }
+  button.danger { color: var(--bad); }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .banner { border: 1px solid var(--warn); color: var(--warn); background: #2a2312;
+            border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; font-size: 14px; }
+  .note { font-size: 13px; margin-top: 8px; min-height: 1.2em; }
+  .note.ok { color: var(--ok); } .note.bad { color: var(--bad); }
+  .pill { display: inline-block; font-size: 12px; border-radius: 99px; padding: 1px 8px;
+          border: 1px solid var(--line); color: var(--dim); }
+  .pill.ok { color: var(--ok); border-color: #1f5c43; } .pill.bad { color: var(--bad); border-color: #5c2626; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  td { padding: 4px 4px 4px 0; vertical-align: middle; }
+  td:last-child { width: 1%; white-space: nowrap; }
+  .preview { margin-top: 10px; font-size: 14px; }
+  .preview div { margin: 3px 0; }
+  .hidden { display: none; }
+  #toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: #222833;
+           border: 1px solid var(--line); border-radius: 10px; padding: 10px 16px; font-size: 14px;
+           opacity: 0; transition: opacity .2s; pointer-events: none; max-width: calc(100% - 32px); }
+  #toast.show { opacity: 1; }
+  #toast.bad { border-color: var(--bad); color: var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Radio TV Sync settings</h1><a href="/">Status</a></header>
+  <div id="pwBanner" class="banner hidden">No settings password is set, so anyone on your network
+    can change these. Set <code>GRS_ADMIN_PASSWORD</code> (Docker) or <code>"admin_password"</code>
+    in channels.json, then restart.</div>
+
+  <h2>Channels</h2>
+  <div id="channels"></div>
+  <button id="addChannel">+ Add channel</button>
+
+  <h2>Radio stations</h2>
+  <div id="stations"></div>
+  <button id="addStation">+ Add station</button>
+
+  <h2>TV source (Dispatcharr)</h2>
+  <div class="card">
+    <label for="m3u">Dispatcharr M3U URL</label>
+    <input id="m3u" placeholder="http://DISPATCHARR:9191/output/m3u">
+    <div class="sub" style="margin-top:6px">Games are matched to Dispatcharr channels by the network
+      name ESPN lists (FOX, TNT, ESPN+, a regional network...). Add a mapping below when a name
+      doesn't match on its own.</div>
+    <div class="note" id="m3uNote"></div>
+    <label for="epg" style="margin-top:12px">Dispatcharr guide (XMLTV) URL</label>
+    <input id="epg" placeholder="Leave blank to use the guide next to the M3U">
+    <div class="sub" style="margin-top:6px">Games on rotating event channels (ESPN+, league
+      packages, team feeds) are found by searching the guide for both teams' names when the
+      channel is tuned. The guide is re-read every 15 minutes.</div>
+    <label style="margin-top:12px">Network mappings (ESPN name &rarr; Dispatcharr channel or stream URL)</label>
+    <table><tbody id="netRows"></tbody></table>
+    <div class="actions">
+      <button id="addNet">+ Add mapping</button>
+      <button id="reloadM3u">Reload channel list</button>
+      <button class="primary" id="saveNets">Save TV source</button>
+    </div>
+  </div>
+</main>
+<datalist id="dispatcharrList"></datalist>
+<div id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let S = null;            // settings from the server
+let dispatcharr = [];    // channel titles from Dispatcharr
+const teamCache = {};
+
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el[k] = v;
+    else if (v !== undefined && v !== null) el.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k != null) el.append(k.nodeType ? k : String(k));
+  return el;
+}
+
+function toast(msg, bad) {
+  const t = $("toast");
+  t.textContent = msg; t.className = "show" + (bad ? " bad" : "");
+  clearTimeout(t._h); t._h = setTimeout(() => t.className = "", 3500);
+}
+
+async function api(path, body) {
+  const opt = body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const r = await fetch(path, opt);
+  const j = await r.json().catch(() => ({ error: "HTTP " + r.status }));
+  if (!r.ok || j.error) throw new Error(j.error || "HTTP " + r.status);
+  return j;
+}
+
+async function save(path, body, okMsg) {
+  try { S = await api(path, body); render(); toast(okMsg); return true; }
+  catch (e) { toast(e.message, true); return false; }
+}
+
+function field(label, input, full) {
+  return h("div", { class: full ? "full" : "" }, h("label", {}, label), input);
+}
+
+function stationSelect(value) {
+  const sel = h("select", {});
+  for (const [k, v] of Object.entries(S.stations)) sel.append(h("option", { value: k }, v.name));
+  sel.value = value || "";
+  return sel;
+}
+
+function slug(s) {
+  return (s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32);
+}
+
+// ---------------------------------------------------------------- channels
+function renderChannels() {
+  const box = $("channels"); box.innerHTML = "";
+  const keys = Object.keys(S.channels);
+  if (!keys.length) box.append(h("div", { class: "card sub" }, "No channels yet."));
+  for (const k of keys) box.append(channelCard(k, S.channels[k]));
+}
+
+function channelCard(key, c, isNew) {
+  const card = h("div", { class: "card" });
+  const form = channelForm(key, c, isNew);
+  if (isNew) {
+    card.append(h("div", { class: "title" }, "New channel"), form);
+    return card;
+  }
+  const st = stationSelect(c.station);
+  st.onchange = () => save("/api/settings/channel", { ...c, key, station: st.value },
+                          "Station changed. The radio is reconnecting.");
+  const sport = S.sports[c.espn?.sport] || c.espn?.sport || "no team";
+  const head = h("div", { class: "item-head" },
+    h("div", { class: "title" }, (c.number ? c.number + "  " : "") + (c.name || key),
+      h("div", { class: "sub" }, sport + (c.espn?.team_id ? " · team " + c.espn.team_id : ""))),
+    h("div", { style: "min-width:200px" }, st));
+  const preview = h("div", { class: "preview hidden" });
+  form.classList.add("hidden");
+  card.append(head,
+    h("div", { class: "actions" },
+      h("button", { onclick: () => form.classList.toggle("hidden") }, "Edit"),
+      h("button", { onclick: () => showPreview(key, preview) }, "Today's game")),
+    preview, form);
+  return card;
+}
+
+async function showPreview(key, box) {
+  box.classList.remove("hidden");
+  box.textContent = "Looking up today's game...";
+  try {
+    const p = await api("/api/lookup/preview?channel=" + encodeURIComponent(key));
+    box.innerHTML = "";
+    if (p.error) box.append(h("div", { class: "note bad" }, p.error));
+    box.append(h("div", {}, p.game ? p.game.name + " (" + new Date(p.game.start).toLocaleString() + ")"
+                                    : "No game today or in the next 6 hours."));
+    for (const c of p.candidates) {
+      const row = h("div", {},
+        h("span", { class: "pill " + (c.found ? "ok" : "bad") }, c.found ? "matched" : "no match"), " ",
+        c.name, h("span", { class: "sub" }, " · " + (c.market || "?") + (c.kind ? " " + c.kind : "")
+                                            + (c.channel ? " → " + c.channel : "")));
+      if (!c.found) row.append(" ", h("button", { onclick: () => addNetRow(c.name, "", true) }, "Map it"));
+      box.append(row);
+    }
+    if (p.guide) box.append(h("div", {},
+      h("span", { class: "pill " + (p.guide.channel ? "ok" : "bad") }, p.guide.channel ? "guide" : "not in guide"), " ",
+      p.guide.channel ? p.guide.title : "No guide entry names both teams now or in the next 30 minutes",
+      h("span", { class: "sub" }, p.guide.channel ? " → " + p.guide.channel : "")));
+    box.append(h("div", { class: p.url ? "note ok" : "note bad" },
+      p.url ? "Will use: " + p.network + (p.channel ? " → " + p.channel : "")
+            : "No source found. Map a network below or set a default network."));
+  } catch (e) { box.textContent = e.message; }
+}
+
+function channelForm(key, c, isNew) {
+  const name = h("input", { value: c.name || "", placeholder: "UVA + Radio" });
+  const number = h("input", { value: c.number || "", placeholder: "9001", inputmode: "numeric" });
+  const keyIn = h("input", { value: key || "", placeholder: "uva" });
+  if (!isNew) keyIn.disabled = true;
+  name.oninput = () => { if (isNew && !keyIn._touched) keyIn.value = slug(name.value.replace(/\+.*$/, "")); };
+  keyIn.oninput = () => keyIn._touched = true;
+  const station = stationSelect(c.station);
+  const sport = h("select", {}, h("option", { value: "" }, "(none)"),
+    Object.entries(S.sports).map(([v, n]) => h("option", { value: v }, n)));
+  sport.value = c.espn?.sport || "";
+  const listId = "teams-" + Math.random().toString(36).slice(2);
+  const teamList = h("datalist", { id: listId });
+  const team = h("input", { list: listId, placeholder: "Start typing a team name" });
+  const teamId = { v: c.espn?.team_id || "" };
+  const teamNote = h("div", { class: "sub" }, teamId.v ? "team ID " + teamId.v : "");
+  async function loadTeams() {
+    teamList.innerHTML = "";
+    if (!sport.value) return;
+    try {
+      const list = teamCache[sport.value] ||= await api("/api/lookup/teams?sport=" + encodeURIComponent(sport.value));
+      for (const t of list) teamList.append(h("option", { value: t.name }));
+      const cur = list.find(t => t.id === teamId.v);
+      if (cur) team.value = cur.name; else matchTeam(true);
+    } catch (e) { teamNote.textContent = "Couldn't load teams: " + e.message; }
+  }
+  let teamsLoading = null;
+  sport.onchange = () => { team.value = ""; teamId.v = ""; teamNote.textContent = ""; teamsLoading = loadTeams(); };
+  function matchTeam(final) {
+    const want = team.value.trim().toLowerCase();
+    const t = (teamCache[sport.value] || []).find(t => t.name.toLowerCase() === want);
+    teamId.v = t ? t.id : "";
+    teamNote.textContent = t ? "team ID " + t.id : (final && want ? "Pick a team from the list" : "");
+    return t;
+  }
+  team.oninput = () => matchTeam(false);
+  team.onchange = () => matchTeam(true);
+  teamsLoading = loadTeams();
+  const def = h("input", { value: c.default_network || "", list: "dispatcharrList",
+                           placeholder: "Used when the game's network isn't found" });
+  const note = h("div", { class: "note" });
+  const form = h("div", {},
+    h("div", { class: "grid" },
+      field("Channel name", name), field("Channel number", number),
+      field("Radio station", station), field("Key (used in the stream URL)", keyIn),
+      field("Sport", sport), h("div", {}, h("label", {}, "Team"), team, teamNote, teamList),
+      field("Default network", def, true)),
+    note,
+    h("div", { class: "actions" },
+      h("button", { class: "primary", onclick: async () => {
+        const body = { key: keyIn.value.trim(), name: name.value, number: number.value,
+          station: station.value, default_network: def.value,
+          espn: { sport: sport.value, team_id: teamId.v }, networks: c.networks || {} };
+        if (sport.value) { await teamsLoading; matchTeam(true); body.espn.team_id = teamId.v; }
+        if (sport.value && !teamId.v) { note.className = "note bad"; note.textContent = "Pick a team from the list."; return; }
+        await save("/api/settings/channel", body, isNew ? "Channel added. Refresh your IPTV player's playlist." : "Channel saved.");
+      } }, isNew ? "Add channel" : "Save"),
+      isNew ? h("button", { onclick: () => renderChannels() }, "Cancel")
+            : h("button", { class: "danger", onclick: async () => {
+                if (confirm("Delete channel \"" + (c.name || key) + "\"?"))
+                  await save("/api/settings/channel", { key, delete: true }, "Channel deleted.");
+              } }, "Delete")));
+  return form;
+}
+
+$("addChannel").onclick = () => {
+  if (!Object.keys(S.stations).length) return toast("Add a radio station first.", true);
+  $("channels").append(channelCard("", { station: Object.keys(S.stations)[0], espn: {} }, true));
+};
+
+// ---------------------------------------------------------------- stations
+function renderStations() {
+  const box = $("stations"); box.innerHTML = "";
+  const keys = Object.keys(S.stations);
+  if (!keys.length) box.append(h("div", { class: "card sub" }, "No stations yet."));
+  for (const k of keys) box.append(stationCard(k, S.stations[k]));
+}
+
+function stationCard(key, s, isNew) {
+  const used = Object.values(S.channels).filter(c => c.station === key).map(c => c.name);
+  const name = h("input", { value: s.name || "", placeholder: "Virginia - WINA 98.9" });
+  const url = h("input", { value: s.url || "", placeholder: "https://.../stream.aac", inputmode: "url" });
+  const keyIn = h("input", { value: key, placeholder: "wina" });
+  if (!isNew) keyIn.disabled = true;
+  name.oninput = () => { if (isNew && !keyIn._touched) keyIn.value = slug(name.value.split(/[-–]/)[0]); };
+  keyIn.oninput = () => keyIn._touched = true;
+  const note = h("div", { class: "note" });
+  const form = h("div", { class: isNew ? "" : "hidden" },
+    h("div", { class: "grid" }, field("Name", name), field("Key", keyIn), field("Stream URL", url, true)),
+    note,
+    h("div", { class: "actions" },
+      h("button", { onclick: async () => {
+        note.className = "note"; note.textContent = "Testing (a few seconds)...";
+        try {
+          const r = await api("/api/settings/test-stream", { url: url.value });
+          note.className = "note " + (r.ok ? "ok" : "bad");
+          note.textContent = (r.ok ? "Plays. " : "Didn't play: ") + r.detail;
+        } catch (e) { note.className = "note bad"; note.textContent = e.message; }
+      } }, "Test stream"),
+      h("button", { class: "primary", onclick: () => save("/api/settings/station",
+        { key: keyIn.value.trim(), name: name.value, url: url.value },
+        isNew ? "Station added." : "Station saved." + (used.length ? " Channels using it are reconnecting." : "")) },
+        isNew ? "Add station" : "Save"),
+      isNew ? h("button", { onclick: () => renderStations() }, "Cancel")
+            : h("button", { class: "danger", onclick: async () => {
+                if (confirm("Delete station \"" + s.name + "\"?"))
+                  await save("/api/settings/station", { key, delete: true }, "Station deleted.");
+              } }, "Delete")));
+  const card = h("div", { class: "card" });
+  if (!isNew) card.append(h("div", { class: "item-head" },
+    h("div", { class: "title" }, s.name, h("div", { class: "sub" }, s.url),
+      h("div", { class: "sub" }, used.length ? "Used by " + used.join(", ") : "Not used by a channel")),
+    h("button", { onclick: () => form.classList.toggle("hidden") }, "Edit")));
+  card.append(form);
+  return card;
+}
+
+$("addStation").onclick = () => $("stations").append(stationCard("", {}, true));
+
+// ---------------------------------------------------------------- networks
+function addNetRow(name, value, focus) {
+  const n = h("input", { value: name || "", placeholder: "ESPN name, e.g. FOX" });
+  const v = h("input", { value: value || "", list: "dispatcharrList", placeholder: "Dispatcharr channel" });
+  const tr = h("tr", {}, h("td", {}, n), h("td", {}, v),
+    h("td", {}, h("button", { class: "danger", onclick: () => tr.remove(), "aria-label": "Remove" }, "✕")));
+  $("netRows").append(tr);
+  if (focus) { v.focus(); v.scrollIntoView({ block: "center" }); }
+}
+
+function renderNets() {
+  $("m3u").value = S.dispatcharr_m3u || "";
+  $("epg").value = S.dispatcharr_epg || "";
+  $("epg").placeholder = S.epg_effective ? "Using " + S.epg_effective : "Leave blank to use the guide next to the M3U";
+  $("netRows").innerHTML = "";
+  for (const [k, v] of Object.entries(S.networks || {})) addNetRow(k, v);
+}
+
+async function loadDispatcharr(refresh) {
+  const note = $("m3uNote");
+  if (!S.dispatcharr_m3u) { note.className = "note"; note.textContent = ""; return; }
+  try {
+    dispatcharr = await api("/api/lookup/dispatcharr" + (refresh ? "?refresh=1" : ""));
+    $("dispatcharrList").innerHTML = "";
+    for (const c of dispatcharr) $("dispatcharrList").append(h("option", { value: c.title }, c.group));
+    note.className = "note ok"; note.textContent = dispatcharr.length + " Dispatcharr channels loaded.";
+  } catch (e) { note.className = "note bad"; note.textContent = "Couldn't read the playlist: " + e.message; }
+}
+
+$("addNet").onclick = () => addNetRow("", "", true);
+$("reloadM3u").onclick = () => loadDispatcharr(true);
+$("saveNets").onclick = async () => {
+  const networks = {};
+  for (const tr of $("netRows").children) {
+    const [n, v] = tr.querySelectorAll("input");
+    if (n.value.trim()) networks[n.value.trim()] = v.value.trim();
+  }
+  if (await save("/api/settings/networks", { dispatcharr_m3u: $("m3u").value.trim(),
+                                             dispatcharr_epg: $("epg").value.trim(), networks }, "TV source saved."))
+    loadDispatcharr(true);
+};
+
+// ----------------------------------------------------------------
+function render() {
+  $("pwBanner").classList.toggle("hidden", S.password_set);
+  renderChannels(); renderStations(); renderNets();
+}
+
+(async () => {
+  try { S = await api("/api/settings"); render(); loadDispatcharr(false); }
+  catch (e) { document.querySelector("main").append(h("div", { class: "banner" }, "Couldn't load settings: " + e.message)); }
+})();
+</script>
+</body>
+</html>

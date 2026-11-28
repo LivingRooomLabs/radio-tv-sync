@@ -22,8 +22,10 @@ If the radio arrives *behind* the video, the feeder holds the source back
 (the picture freezes once, for that long) instead of pausing a browser.
 """
 import argparse
+import base64
 import collections
-import datetime as dt
+import hmac
+import html
 import json
 import os
 import queue
@@ -31,12 +33,14 @@ import socket
 import subprocess
 import threading
 import time
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import numpy as np
 
+from . import configstore, lookup
 from .engine import BLOCK, CH, DEBUG, SR, Engine
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -165,48 +169,11 @@ class ChannelEngine(Engine):
 
 
 # --------------------------------------------------------------------------
-# Game lookup: which ESPN network is the game on?
-# --------------------------------------------------------------------------
-_NET_ALIASES = {"ESPN": "ESPN", "ESPN2": "ESPN2", "ESPNU": "ESPNU", "ESPNEWS": "ESPNEWS",
-                "ACCN": "ACCN", "ACC NETWORK": "ACCN", "ACC NET": "ACCN"}
-
-
-def find_game(espn, log):
-    """Return (network or None, description) for the team's game today/tonight."""
-    out = (None, "no game found today")
-    for day in (dt.date.today(), dt.date.today() + dt.timedelta(days=1)):
-        url = (f"https://site.api.espn.com/apis/site/v2/sports/{espn['sport']}/scoreboard"
-               f"?dates={day:%Y%m%d}&groups=50&limit=500")
-        try:
-            with urllib.request.urlopen(url, timeout=10) as r:
-                data = json.load(r)
-        except Exception as e:
-            log(f"schedule lookup failed: {e!r}")
-            return out
-        now = dt.datetime.now(dt.timezone.utc)
-        for ev in data.get("events", []):
-            comp = ev["competitions"][0]
-            if not any(c.get("team", {}).get("id") == espn["team_id"] for c in comp["competitors"]):
-                continue
-            start = dt.datetime.fromisoformat(ev["date"].replace("Z", "+00:00"))
-            if ev["status"]["type"]["state"] == "post" or start - now > dt.timedelta(hours=6):
-                continue
-            names = [n for b in comp.get("broadcasts", []) for n in b.get("names", [])]
-            for nm in names:
-                key = _NET_ALIASES.get(nm.upper().strip())
-                if key:
-                    return key, f"{ev['name']} on {nm}"
-            return None, f"{ev['name']} on {', '.join(names) or 'unknown network'}"
-    return out
-
-
-# --------------------------------------------------------------------------
 # Stream pipeline for one channel
 # --------------------------------------------------------------------------
 class Channel:
     def __init__(self, key, ccfg, gcfg, main_cfg, log):
         self.key, self.ccfg, self.gcfg = key, ccfg, gcfg
-        self.name = ccfg["name"]
         self.engine = ChannelEngine(main_cfg, DATA / f"settings_ch_{key}.json",
                                     ccfg["station"], key, self._need_delay)
         self.log = self.engine.log
@@ -223,9 +190,27 @@ class Channel:
         self.restarts = 0
         self.idle_since = None
 
+    @property
+    def name(self):
+        return self.ccfg.get("name") or self.key
+
     # ---- lifecycle
     def start_engine(self):
         self.engine.start()
+
+    def set_station(self, key):
+        self.ccfg["station"] = key
+        self.engine.station_key = key
+        self.engine.set_station(key)
+
+    def shutdown(self):
+        """Channel deleted: drop viewers and stop the radio."""
+        with self._lock:
+            for q in self.clients:
+                q.put(None)
+            self.clients.clear()
+            self.idle_since = time.monotonic() - 60
+        self.engine.stop()
 
     def add_client(self):
         q = queue.Queue(maxsize=2000)
@@ -263,15 +248,19 @@ class Channel:
         return add
 
     def _pick_source(self):
-        nets = self.gcfg["networks"]
-        net, desc = find_game(self.ccfg["espn"], self.log)
-        self.game = desc
-        if net not in nets:
-            if net:
-                self.log(f"{desc}: {net} has no stream configured")
-            net = self.ccfg.get("default_network", "ESPN")
-        self.log(f"game: {desc}; using {net}")
-        return net, nets[net]
+        p = lookup.plan(self.ccfg, self.gcfg, log=self.log)
+        self.game = lookup.describe(p)
+        missing = [c["name"] for c in p["candidates"] if not c["found"]]
+        if missing:
+            self.log(f"no Dispatcharr channel matched: {', '.join(missing)}")
+        if not p["url"]:
+            raise RuntimeError(f"{self.game}: no source found (set default_network "
+                               "or map the network in Settings)")
+        if p.get("guide") and p["guide"].get("title"):
+            self.log(f"guide: \"{p['guide']['title']}\" on {p['guide']['channel']}")
+        label = p["network"] + (f" -> {p['channel']}" if p["channel"] else "")
+        self.log(f"game: {self.game}; using {label}")
+        return label, p["url"]
 
     # ---- the pipeline
     def _run(self):
@@ -498,7 +487,9 @@ class Channel:
 
     def status(self):
         e = self.engine.status()
-        return dict(name=self.name, game=self.game, source=self.source,
+        return dict(key=self.key, number=self.ccfg.get("number", ""),
+                    station_key=self.ccfg.get("station"),
+                    name=self.name, game=self.game, source=self.source,
                     running=self.running, viewers=len(self.clients),
                     feed_delay_s=round(self.feed_delay, 1), restarts=self.restarts,
                     mb_out=round(self.bytes_out / 1e6, 1),
@@ -509,8 +500,158 @@ class Channel:
 
 
 # --------------------------------------------------------------------------
-# HTTP: playlist, streams, status
+# Settings edited from the browser, applied without a restart
 # --------------------------------------------------------------------------
+class App:
+    def __init__(self, main_cfg, gcfg, config_path, channels_path, log):
+        self.main_cfg, self.gcfg = main_cfg, gcfg
+        self.config_path, self.channels_path = config_path, channels_path
+        self.log = log
+        self.lock = threading.RLock()
+        self.channels = {k: Channel(k, c, gcfg, main_cfg, log) for k, c in gcfg["channels"].items()}
+
+    def password(self):
+        return os.environ.get("GRS_ADMIN_PASSWORD") or self.gcfg.get("admin_password") or ""
+
+    def snapshot(self):
+        with self.lock:
+            return list(self.channels.items())
+
+    def settings(self):
+        with self.lock:
+            return dict(
+                stations={k: dict(name=v.get("name", k), url=v.get("url", ""))
+                          for k, v in self.main_cfg["stations"].items()},
+                channels={k: dict(name=c.ccfg.get("name", ""), number=c.ccfg.get("number", ""),
+                                  station=c.ccfg.get("station"),
+                                  espn=c.ccfg.get("espn", {}),
+                                  default_network=c.ccfg.get("default_network", ""),
+                                  networks=c.ccfg.get("networks", {}))
+                          for k, c in self.channels.items()},
+                networks=self.gcfg.get("networks", {}),
+                dispatcharr_m3u=self.gcfg.get("dispatcharr_m3u", ""),
+                dispatcharr_epg=self.gcfg.get("dispatcharr_epg", ""),
+                epg_effective=lookup.epg_url(self.gcfg) or "",
+                sports=lookup.SPORTS,
+                password_set=bool(self.password()))
+
+    # ---- stations
+    def save_station(self, req):
+        key = configstore.check_key(req.get("key"))
+        st = configstore.clean_station(req)
+        with self.lock:
+            old = self.main_cfg["stations"].get(key)
+            configstore.update_json(self.config_path,
+                                    lambda d: d.setdefault("stations", {}).__setitem__(key, st))
+            self.main_cfg["stations"][key] = dict(old or {}, **st)
+            if old and old.get("url") != st["url"]:
+                for c in self.channels.values():
+                    if c.ccfg.get("station") == key:
+                        c.set_station(key)          # reconnect to the new URL
+        self.log(f"settings: station {key} saved")
+
+    def delete_station(self, key):
+        with self.lock:
+            used = [c.name for c in self.channels.values() if c.ccfg.get("station") == key]
+            if used:
+                raise ValueError(f"station is used by: {', '.join(used)}")
+            configstore.update_json(self.config_path,
+                                    lambda d: d.get("stations", {}).pop(key, None))
+            self.main_cfg["stations"].pop(key, None)
+        self.log(f"settings: station {key} deleted")
+
+    # ---- channels
+    def save_channel(self, req):
+        key = configstore.check_key(req.get("key"))
+        with self.lock:
+            station = req.get("station")
+            if station not in self.main_cfg["stations"]:
+                raise ValueError("pick a radio station")
+            espn = req.get("espn") or {}
+            if espn.get("sport") and espn["sport"] not in lookup.SPORTS and "/" not in espn["sport"]:
+                raise ValueError("unknown sport")
+            ccfg = dict(name=str(req.get("name") or "").strip()[:60] or key,
+                        number=str(req.get("number") or "").strip()[:8],
+                        station=station,
+                        espn=dict(sport=str(espn.get("sport", "")), team_id=str(espn.get("team_id", ""))),
+                        default_network=str(req.get("default_network") or "").strip())
+            nets = {str(k): str(v) for k, v in (req.get("networks") or {}).items() if str(k).strip()}
+            if nets:
+                ccfg["networks"] = nets
+            configstore.update_json(self.channels_path,
+                                    lambda d: d.setdefault("channels", {}).__setitem__(key, ccfg))
+            c = self.channels.get(key)
+            if c is None:
+                self.gcfg["channels"][key] = ccfg
+                c = self.channels[key] = Channel(key, ccfg, self.gcfg, self.main_cfg, self.log)
+                c.start_engine()
+            else:
+                old_station = c.ccfg.get("station")
+                c.ccfg.clear()
+                c.ccfg.update(ccfg)
+                if station != old_station:
+                    c.set_station(station)
+        self.log(f"settings: channel {key} saved")
+
+    def delete_channel(self, key):
+        with self.lock:
+            c = self.channels.pop(key, None)
+            self.gcfg["channels"].pop(key, None)
+            configstore.update_json(self.channels_path,
+                                    lambda d: d.get("channels", {}).pop(key, None))
+        if c:
+            c.shutdown()
+        self.log(f"settings: channel {key} deleted")
+
+    # ---- networks
+    def save_networks(self, req):
+        m3u = str(req.get("dispatcharr_m3u") or "").strip()
+        epg = str(req.get("dispatcharr_epg") or "").strip()
+        for u in (m3u, epg):
+            if u:
+                configstore.check_url(u)
+        nets = {str(k).strip(): str(v).strip() for k, v in (req.get("networks") or {}).items()
+                if str(k).strip()}
+
+        def upd(d):
+            d["dispatcharr_m3u"] = m3u
+            if epg:
+                d["dispatcharr_epg"] = epg
+            else:
+                d.pop("dispatcharr_epg", None)
+            d["networks"] = nets
+        with self.lock:
+            configstore.update_json(self.channels_path, upd)
+            self.gcfg["dispatcharr_m3u"] = m3u
+            if epg:
+                self.gcfg["dispatcharr_epg"] = epg
+            else:
+                self.gcfg.pop("dispatcharr_epg", None)
+            self.gcfg["networks"] = nets
+        lookup.clear_cache()
+        self.log("settings: networks saved")
+
+    def preview(self, key):
+        with self.lock:
+            c = self.channels.get(key)
+        if not c:
+            raise ValueError("unknown channel")
+        return lookup.plan(c.ccfg, self.gcfg)
+
+    def dispatcharr_channels(self, refresh=False):
+        if refresh:
+            lookup.clear_cache()
+        url = self.gcfg.get("dispatcharr_m3u")
+        return [dict(title=c["title"], group=c["group"], number=c["number"])
+                for c in lookup.load_m3u(url)] if url else []
+
+
+# --------------------------------------------------------------------------
+# HTTP: playlist, streams, status, settings
+# --------------------------------------------------------------------------
+SETTINGS_PAGE = (Path(__file__).parent / "settings.html").read_bytes()
+
+
 def lan_ip():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -522,24 +663,50 @@ def lan_ip():
         s.close()
 
 
-def make_server(channels, host, port, ip):
+def _esc(s):
+    return html.escape(str(s if s is not None else "-"))
+
+
+def make_server(app, host, port, ip):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
 
-        def _send(self, body, ctype, code=200):
+        def _send(self, body, ctype, code=200, headers=()):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
+            for k, v in headers:
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
 
+        def _json(self, obj, code=200):
+            self._send(json.dumps(obj).encode(), "application/json", code)
+
+        def _authed(self):
+            pw = app.password()
+            if not pw:
+                return True
+            h = self.headers.get("Authorization", "")
+            if h.startswith("Basic "):
+                try:
+                    given = base64.b64decode(h[6:]).decode().split(":", 1)[-1]
+                except Exception:
+                    given = ""
+                if hmac.compare_digest(given.encode(), pw.encode()):
+                    return True
+            self._send(b"Password required", "text/plain", 401,
+                       [("WWW-Authenticate", 'Basic realm="Radio TV Sync settings"')])
+            return False
+
         def do_GET(self):
-            path = self.path.split("?")[0]
+            path, _, qs = self.path.partition("?")
+            q = urllib.parse.parse_qs(qs)
             if path in ("/channels.m3u", "/playlist.m3u"):
                 lines = ["#EXTM3U"]
-                for k, c in channels.items():
+                for k, c in app.snapshot():
                     num = c.ccfg.get("number", "")
                     lines.append(f'#EXTINF:-1 tvg-id="grs-{k}" tvg-chno="{num}" '
                                  f'channel-number="{num}" tvg-name="{c.name}" '
@@ -547,7 +714,8 @@ def make_server(channels, host, port, ip):
                     lines.append(f"http://{ip}:{port}/stream/{k}.ts")
                 self._send(("\n".join(lines) + "\n").encode(), "audio/x-mpegurl")
             elif path.startswith("/stream/") and path.endswith(".ts"):
-                ch = channels.get(path[len("/stream/"):-3])
+                with app.lock:
+                    ch = app.channels.get(path[len("/stream/"):-3])
                 if not ch:
                     return self.send_error(404)
                 self.send_response(200)
@@ -568,27 +736,82 @@ def make_server(channels, host, port, ip):
                     ch.remove_client(q)
                     ch.log("viewer disconnected")
             elif path == "/api/status":
-                body = json.dumps({k: c.status() for k, c in channels.items()}, indent=1)
-                self._send(body.encode(), "application/json")
+                self._json({k: c.status() for k, c in app.snapshot()})
             elif path == "/":
                 rows = []
-                for k, c in channels.items():
+                for k, c in app.snapshot():
                     s = c.status()
-                    rows.append(f"<h2>{s['name']}</h2><p><b>{s['state']}</b>: {s['message']}<br>"
-                                f"game: {s['game'] or '-'} | source: {s['source'] or '-'} | "
+                    rows.append(f"<h2>{_esc(s['name'])}</h2><p><b>{_esc(s['state'])}</b>: "
+                                f"{_esc(s['message'])}<br>radio: {_esc(s['station'])} | "
+                                f"game: {_esc(s['game'])} | source: {_esc(s['source'])} | "
                                 f"viewers: {s['viewers']} | picture held back: "
                                 f"{s['feed_delay_s']} s | radio buffered: {s['buffered_s']} s</p>"
-                                f"<pre>{chr(10).join(s['logs'])}</pre>")
+                                f"<pre>{_esc(chr(10).join(s['logs']))}</pre>")
                 page = ("<!doctype html><meta charset=utf-8><meta name=viewport "
                         "content='width=device-width'><meta http-equiv=refresh content=5>"
                         "<title>Radio Sync channels</title><body style='font-family:sans-serif;"
                         "background:#111;color:#eee;padding:16px'><h1>Radio Sync channels</h1>"
-                        f"<p>Playlist for Channels DVR: <a style='color:#8cf' "
-                        f"href='/channels.m3u'>http://{ip}:{port}/channels.m3u</a></p>"
+                        f"<p>Playlist for your IPTV player: <a style='color:#8cf' "
+                        f"href='/channels.m3u'>http://{ip}:{port}/channels.m3u</a> &middot; "
+                        "<a style='color:#8cf' href='/settings'>Settings</a></p>"
                         + "".join(rows))
                 self._send(page.encode(), "text/html; charset=utf-8")
+            elif path == "/settings":
+                if self._authed():
+                    self._send(SETTINGS_PAGE, "text/html; charset=utf-8")
+            elif path.startswith("/api/settings") or path.startswith("/api/lookup"):
+                if not self._authed():
+                    return
+                try:
+                    if path == "/api/settings":
+                        self._json(app.settings())
+                    elif path == "/api/lookup/dispatcharr":
+                        self._json(app.dispatcharr_channels(bool(q.get("refresh"))))
+                    elif path == "/api/lookup/teams":
+                        self._json(lookup.team_list(q.get("sport", [""])[0]))
+                    elif path == "/api/lookup/preview":
+                        self._json(app.preview(q.get("channel", [""])[0]))
+                    else:
+                        self.send_error(404)
+                except Exception as e:
+                    self._json({"error": str(e)}, 400)
             else:
                 self.send_error(404)
+
+        def do_POST(self):
+            path = self.path.split("?")[0]
+            if not path.startswith("/api/settings/"):
+                return self.send_error(404)
+            if not self._authed():
+                return
+            # A JSON body can't be sent cross-site without CORS, so this blocks
+            # other web pages from posting here.
+            if not self.headers.get("Content-Type", "").startswith("application/json"):
+                return self._json({"error": "expected application/json"}, 415)
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+                req = json.loads(self.rfile.read(n) or b"{}")
+                what = path[len("/api/settings/"):]
+                if what == "station":
+                    if req.get("delete"):
+                        app.delete_station(req.get("key"))
+                    else:
+                        app.save_station(req)
+                elif what == "channel":
+                    if req.get("delete"):
+                        app.delete_channel(req.get("key"))
+                    else:
+                        app.save_channel(req)
+                elif what == "networks":
+                    app.save_networks(req)
+                elif what == "test-stream":
+                    ok, detail = configstore.probe_stream(req.get("url"))
+                    return self._json(dict(ok=ok, detail=detail))
+                else:
+                    return self.send_error(404)
+                self._json(app.settings())
+            except Exception as e:
+                self._json({"error": str(e)}, 400)
 
     srv = ThreadingHTTPServer((host, port), Handler)
     srv.daemon_threads = True
@@ -605,7 +828,10 @@ def main():
                     help="override a station's stream (testing)")
     args = ap.parse_args()
     main_cfg = json.loads(args.config.read_text())
+    main_cfg.setdefault("stations", {})
     gcfg = json.loads(args.channels.read_text())
+    gcfg.setdefault("channels", {})
+    gcfg.setdefault("networks", {})
     for kv in args.radio_url:
         k, u = kv.split("=", 1)
         main_cfg["stations"][k] = dict(main_cfg["stations"][k], url=u)
@@ -613,27 +839,27 @@ def main():
         gcfg["channels"] = {args.only: gcfg["channels"][args.only]}
     port = args.port or int(gcfg.get("port", 8766))
 
-    logs = []
-
     def log(m):
         line = time.strftime("%H:%M:%S ") + m
         print(line, flush=True)
 
-    channels = {k: Channel(k, c, gcfg, main_cfg, log) for k, c in gcfg["channels"].items()}
-    for c in channels.values():
+    app = App(main_cfg, gcfg, args.config, args.channels, log)
+    for c in app.channels.values():
         c.start_engine()          # radio starts buffering now, before anyone tunes in
     # Address put in the playlist. In Docker the container's own IP is useless to
-    # Channels DVR, so set GRS_PUBLIC_HOST (or "public_host" in channels.json).
+    # your IPTV player, so set GRS_PUBLIC_HOST (or "public_host" in channels.json).
     ip = os.environ.get("GRS_PUBLIC_HOST") or gcfg.get("public_host") or lan_ip()
-    srv = make_server(channels, "0.0.0.0", port, ip)
+    srv = make_server(app, "0.0.0.0", port, ip)
     print(f"\nRadio Sync channels running.\n  Status:   http://{ip}:{port}/\n"
+          f"  Settings: http://{ip}:{port}/settings"
+          f"{'' if app.password() else '  (no password set)'}\n"
           f"  Playlist: http://{ip}:{port}/channels.m3u\nCtrl+C to quit.\n", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        for c in channels.values():
+        for c in app.channels.values():
             c.engine.stop()
 
 

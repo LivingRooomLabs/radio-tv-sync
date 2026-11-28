@@ -69,36 +69,117 @@ The video is passed through untouched. The output has:
    cp config.example.json data/config.json
    cp channels.example.json data/channels.json
    ```
-2. **Edit `data/config.json`:** list your radio stations under `stations`, each
-   with a name and a stream URL. The `devices` section is only used by browser
-   mode.
-3. **Edit `data/channels.json`:**
-   - **`public_host`:** your Docker host's LAN IP. It's what your IPTV player uses
-     to reach the app.
-   - **`networks`:** a stream URL for each TV network. In Dispatcharr these are
-     the `/proxy/ts/stream/<uuid>` URLs from its M3U output
-     (`http://DISPATCHARR:9191/output/m3u`).
-   - **`channels`:** the output channels. Each one has:
-     - a name and channel number;
-     - a radio station (`station`, a key from `config.json`);
-     - a team, given as an ESPN sport path and team ID, so the app can look up
-       which network today's game is on;
-     - a fallback `default_network`.
+2. **Edit `data/channels.json`:** set **`public_host`** to your Docker host's LAN
+   IP (what your IPTV player uses to reach the app), and **`dispatcharr_m3u`** to
+   Dispatcharr's playlist, `http://DISPATCHARR:9191/output/m3u`.
+3. **Set a settings password** in `docker-compose.yml` (`GRS_ADMIN_PASSWORD`).
 4. **Start it:**
    ```sh
    docker compose up -d
    ```
-5. **Add the playlist** `http://HOST:8766/channels.m3u` to your IPTV player.
+5. **Open the settings page** at `http://HOST:8766/settings` and set up your
+   teams and stations (see [Settings page](#settings-page)). You can also edit
+   `data/config.json` and `data/channels.json` by hand.
+6. **Add the playlist** `http://HOST:8766/channels.m3u` to your IPTV player.
    - In Channels DVR: **Settings → Sources → Add Source → Custom Channels**, format
      **MPEG-TS**, and choose to prefer channel numbers from the M3U.
-6. **Check the status page** at `http://HOST:8766/`, which also works on a
+7. **Check the status page** at `http://HOST:8766/`, which also works on a
    phone. Tune the channel a few minutes before the game; it shows **Listening
    for a match** and then **Synced**, usually within a minute or two of game
    action.
 
+### Settings page
+
+`http://HOST:8766/settings` works on a phone or a computer. Changes are saved to
+`data/config.json` and `data/channels.json` and take effect without a restart.
+
+- **Channels:** one per team. Pick the team by name (sport, then start typing),
+  its radio station, and a channel name and number. Changing a channel's station
+  switches the radio right away. **Today's game** shows the game ESPN lists, each
+  network it's on, and which Dispatcharr channel each one matched.
+- **Radio stations:** add, edit or delete stations. **Test stream** checks that
+  a URL plays before you save it. Editing a station's URL reconnects every
+  channel using it.
+- **TV source:** the Dispatcharr playlist and guide URLs, and any network
+  mappings (below).
+
+The page has no password unless you set one: `GRS_ADMIN_PASSWORD` in the
+environment, or `"admin_password"` in `channels.json`. Any user name works.
+
+### How games are matched to channels
+
+1. The app reads the team's ESPN schedule and finds today's game (live, or
+   starting within 6 hours). ESPN lists every broadcast of it: national TV,
+   local broadcast, regional sports networks and streaming services, each tagged
+   **National**, **Home** or **Away**.
+2. Each broadcast name is looked up in your Dispatcharr channel list. Matching
+   ignores IPTV decoration such as `US:`, channel-number prefixes and `HD`, so
+   ESPN's `ESPN2` matches a Dispatcharr channel called `US: ESPN 2 HD`.
+3. For TV networks found that way, your team's own local feed is tried first,
+   then the national broadcast, then the opponent's local feed.
+4. If no TV network is found (typical for streaming services, league packages
+   and team feeds, which play on rotating event channels such as `NHL 07`), the
+   app searches **Dispatcharr's guide** for a programme naming both teams that is
+   on now or starts within 30 minutes, and uses that channel. Guide entries
+   marked `Upcoming:` or `Ended:`, or dated another day, rank lower or are
+   skipped.
+5. If that fails too: a Dispatcharr channel named like the streaming service, a
+   channel whose name mentions both teams, then the channel's
+   `default_network`.
+
+The guide is read from `http://DISPATCHARR:9191/output/epg`, next to the M3U,
+unless you set another URL (`dispatcharr_epg`). It's large, so it's kept for 15
+minutes between reads; the first tune after that waits a few seconds for it.
+
+Names ESPN uses that don't match your Dispatcharr channel names on their own,
+usually local stations and regional networks, go under **Network mappings**
+(`networks` in `channels.json`):
+
+```json
+"networks": {
+  "FOX": "YOUR LOCAL FOX STATION",
+  "MNMT2": "Monumental Sports Network 2"
+}
+```
+
+The value is a Dispatcharr channel name, or a stream URL. An empty value tells
+the app never to use that network. **Today's game** on the settings page shows
+ESPN's exact names and has a **Map it** button for any that didn't match. A
+channel can also have its own `networks` that override the shared ones.
+
+### Different games, different feeds
+
+Nothing about one game's feed is remembered for the next. Each time a channel is
+tuned, the lookup starts again from that day's ESPN broadcast list, your current
+Dispatcharr channels and the current guide. So the same team channel can play
+ESPN one night, a local station the next, and a league-package event channel
+(`NHL 07` tonight, `NHL 03` next week) after that, with nothing to change.
+
+| How the game is shown | What happens |
+|---|---|
+| National TV (ESPN, TNT, ABC, FOX…) | Matched to your Dispatcharr channel by name. Map it once if your channel names are unusual. |
+| Local broadcast station | Used if you've mapped ESPN's name for it once; otherwise usually found through the guide. |
+| Streaming service, league package, team feed | Found through the guide on whichever event channel has it that day. |
+| A feed your provider doesn't carry | Nothing matches, so the channel's `default_network` plays (probably the wrong game). |
+
+The guide search needs:
+- **Both teams named** in the guide entry, by nickname (`Hurricanes`), city
+  (`Carolina`) or a 3+ letter abbreviation (`CAR`). Two-letter abbreviations
+  such as `VT` aren't used.
+- **An entry on now or within 30 minutes.** Some providers only label event
+  channels close to game time.
+- **The team's league on ESPN**, for the schedule.
+
+**Known limit:** the source is chosen when the stream starts, and again only if
+it drops or stalls for 20 seconds. If you tune in well before the game, before
+the event channel shows up in the guide, the channel falls back to
+`default_network` and stays there until it reconnects. Tune in within about 30
+minutes of the start, or re-tune once the game is near.
+
 ### Finding ESPN team IDs
 
-A team's page on espn.com shows its ID in the URL. For example,
+The settings page looks these up for you. To edit `channels.json` by hand: a
+team's page on espn.com shows its ID in the URL. For example,
 `https://www.espn.com/mens-college-basketball/team/_/id/258/virginia-cavaliers`
 gives `258`.
 
@@ -165,6 +246,8 @@ Phone browser ──► remote page (station, volume, status)
    **Synced**.
 
 The remote's controls:
+- **Edit stations:** add, edit, test or delete radio stations. Saved to
+  `config.json`.
 - **Radio volume.**
 - **Crowd from TV:** blends in TV arena sound with the centre-panned TV announcers
   removed.
@@ -189,6 +272,8 @@ The remote's controls:
 
 ## Tests
 
+- `python tests/test_lookup.py`: game lookup and Dispatcharr channel matching,
+  offline.
 - `python tests/test_sync_offline.py <dir>`: matcher accuracy on recordings.
 - `python tests/e2e_sim.py <tv_delay> <radio_delay> [--pause-test]`: end-to-end
   alignment test of browser mode, using virtual devices.

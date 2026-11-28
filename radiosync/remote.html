@@ -41,6 +41,13 @@
   pre { white-space: pre-wrap; margin: 8px 0 0; font-size: 11px; }
   .nudge button { font-size: 15px; }
   .hint { font-size: 12px; color: var(--dim); margin-top: 8px; }
+  #editStations input { width: 100%; font: inherit; color: var(--text); background: #0b0e13;
+                        border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-top: 8px; }
+  .st-item { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line);
+             font-size: 14px; color: var(--text); }
+  .st-item span { flex: 1; overflow-wrap: anywhere; }
+  .st-item button { min-height: 40px; padding: 6px 12px; flex: none; }
+  .hint.ok { color: var(--ok); } .hint.bad { color: var(--bad); }
 </style>
 </head>
 <body>
@@ -62,6 +69,20 @@
     <div class="label">Station</div>
     <div class="row" id="stations"></div>
   </div>
+
+  <details class="card" id="editStations">
+    <summary class="label" style="cursor:pointer">Edit stations</summary>
+    <div id="stList" style="margin-top:10px"></div>
+    <div class="label" id="stFormTitle" style="margin-top:12px">Add a station</div>
+    <input id="stName" placeholder="Name, e.g. Virginia - WINA 98.9">
+    <input id="stUrl" placeholder="Stream URL (https://...)" inputmode="url">
+    <div class="row" style="margin-top:8px">
+      <button id="stTest">Test</button>
+      <button id="stSave" class="on">Save</button>
+      <button id="stNew">New</button>
+    </div>
+    <div class="hint" id="stNote"></div>
+  </details>
 
   <details class="card nudge">
     <summary class="label" style="cursor:pointer">Manual override (not normally needed)</summary>
@@ -100,12 +121,61 @@ const names = { idle: "Off", acquiring: "Finding sync", locked: "Synced",
                 radio_behind: "Radio is behind", manual: "Manual" };
 let last = null, dragging = false;
 
-async function cmd(body) {
-  try {
-    const r = await fetch("/api/cmd", { method: "POST", body: JSON.stringify(body) });
-    render(await r.json());
-  } catch (e) {}
+async function post(body) {
+  const r = await fetch("/api/cmd", { method: "POST", headers: { "Content-Type": "application/json" },
+                                      body: JSON.stringify(body) });
+  return r.json();
 }
+
+async function cmd(body) {
+  try { render(await post(body)); } catch (e) {}
+}
+
+// ---- station editor
+let editKey = null;
+const slug = s => (s || "").toLowerCase().split(/[-–]/)[0].replace(/[^a-z0-9]+/g, "-")
+                            .replace(/^-+|-+$/g, "").slice(0, 32) || "station";
+function note(text, cls) { $("stNote").textContent = text; $("stNote").className = "hint " + (cls || ""); }
+function editStation(key, st) {
+  editKey = key;
+  $("stFormTitle").textContent = key ? "Edit " + st.name : "Add a station";
+  $("stName").value = st ? st.name : ""; $("stUrl").value = st ? st.url : ""; note("");
+}
+async function loadStations() {
+  const list = await (await fetch("/api/stations")).json();
+  const box = $("stList"); box.innerHTML = "";
+  for (const [k, st] of Object.entries(list)) {
+    const row = document.createElement("div"); row.className = "st-item";
+    const label = document.createElement("span"); label.textContent = st.name;
+    const edit = document.createElement("button"); edit.textContent = "Edit";
+    edit.onclick = () => editStation(k, st);
+    const del = document.createElement("button"); del.textContent = "Delete";
+    del.onclick = async () => {
+      if (!confirm("Delete " + st.name + "?")) return;
+      const r = await post({ cmd: "delete_station", key: k });
+      if (r.error) return note(r.error, "bad");
+      render(r); loadStations(); if (editKey === k) editStation(null);
+    };
+    row.append(label, edit, del); box.append(row);
+  }
+}
+$("editStations").ontoggle = () => { if ($("editStations").open) loadStations(); };
+$("stNew").onclick = () => editStation(null);
+$("stTest").onclick = async () => {
+  note("Testing (a few seconds)...");
+  try {
+    const r = await post({ cmd: "test_stream", url: $("stUrl").value });
+    r.error ? note(r.error, "bad") : note((r.ok ? "Plays. " : "Didn't play: ") + r.detail, r.ok ? "ok" : "bad");
+  } catch (e) { note("Test failed", "bad"); }
+};
+$("stSave").onclick = async () => {
+  let key = editKey || slug($("stName").value);
+  if (!editKey && last && last.stations[key]) key += "-2";
+  const r = await post({ cmd: "save_station", key, name: $("stName").value, url: $("stUrl").value });
+  if (r.error) return note(r.error, "bad");
+  render(r); loadStations(); editStation(key, { name: $("stName").value, url: $("stUrl").value });
+  note("Saved.", "ok");
+};
 
 function render(s) {
   if (!s || s.error) return;
@@ -124,7 +194,9 @@ function render(s) {
 
   const st = $("stations");
   const keys = Object.keys(s.stations);
-  if (st.childElementCount !== keys.length + 1) {
+  const sig = JSON.stringify(s.stations);
+  if (st.dataset.sig !== sig) {
+    st.dataset.sig = sig;
     st.innerHTML = "";
     for (const k of [...keys, ""]) {
       const b = document.createElement("button");

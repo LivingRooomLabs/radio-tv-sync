@@ -34,7 +34,7 @@ def main():
         print(f"Startup failed: {e}")
         sys.exit(1)
     port = int(cfg.get("port", 8765))
-    srv = make_server(engine, cfg.get("bind", "0.0.0.0"), port)
+    srv = make_server(engine, cfg.get("bind", "0.0.0.0"), port, args.config)
     print(f"\nGame Radio Sync running.\n  Phone remote:  http://{lan_ip()}:{port}/\n"
           f"  This PC:       http://localhost:{port}/\nCtrl+C to quit.\n", flush=True)
     try:

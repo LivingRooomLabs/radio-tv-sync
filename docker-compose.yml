@@ -11,5 +11,8 @@ services:
     # player uses to reach the container).
     environment:
       TZ: "America/New_York"
+      # Password for the settings page at http://HOST:8766/settings
+      # (any user name). Without it, anyone on your network can change settings.
+      GRS_ADMIN_PASSWORD: ""
     volumes:
       - ./data:/data

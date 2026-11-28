@@ -1,12 +1,10 @@
 {
   "port": 8766,
   "public_host": "YOUR_SERVER_IP",
+  "dispatcharr_m3u": "http://YOUR_DISPATCHARR_IP:9191/output/m3u",
   "networks": {
-    "ESPN":    "http://YOUR_DISPATCHARR_IP:9191/proxy/ts/stream/CHANNEL-UUID",
-    "ESPN2":   "http://YOUR_DISPATCHARR_IP:9191/proxy/ts/stream/CHANNEL-UUID",
-    "ESPNEWS": "http://YOUR_DISPATCHARR_IP:9191/proxy/ts/stream/CHANNEL-UUID",
-    "ESPNU":   "http://YOUR_DISPATCHARR_IP:9191/proxy/ts/stream/CHANNEL-UUID",
-    "ACCN":    "http://YOUR_DISPATCHARR_IP:9191/proxy/ts/stream/CHANNEL-UUID"
+    "FOX": "YOUR LOCAL FOX STATION",
+    "MNMT2": "Monumental Sports Network 2"
   },
   "channels": {
     "uva": {
