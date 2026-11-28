@@ -1,7 +1,7 @@
 # Builds the channel-mode Docker image and publishes it to GitHub's container
 # registry: ghcr.io/livingrooomlabs/radio-tv-sync
 #   :latest      every push to main
-#   :1.1, :1     release tags such as v1.1
+#   :1.1, :1     release tags such as v1.1 or v1.1.0
 name: Docker image
 
 on:
@@ -36,8 +36,8 @@ jobs:
           images: ghcr.io/livingrooomlabs/radio-tv-sync
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
+            type=match,pattern=^v(\d+\.\d+)(\.\d+)?$,group=1
+            type=match,pattern=^v(\d+)\.\d+(\.\d+)?$,group=1
             type=sha,format=short
           labels: |
             org.opencontainers.image.title=Radio TV Sync
