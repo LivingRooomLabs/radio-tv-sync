@@ -11,6 +11,10 @@
 4. Otherwise (streaming services and team feeds usually play on rotating event
    channels) Dispatcharr's guide is searched for a programme naming both teams
    that is on now or starts within 30 minutes.
+   Next, `dispatcharr_events` playlists (big event lists such as Dispatcharr's
+   LiveTV profile) are filtered to the team's league games that name one of the
+   channel's `event_words` ("Canes, Hurricanes, Carolina"); all are reported, and
+   the one naming tonight's opponent (and not dated another day) is used.
 5. Then a Dispatcharr channel named like a streaming service on the list, a
    channel whose name carries both teams, and finally `default_network`.
 """
@@ -396,25 +400,102 @@ def _ordered(game):
     return sorted(game["broadcasts"], key=lambda b: rank.get(b["market"], 2))
 
 
+def _dated_elsewhere(text, start):
+    """True if `text` carries dates and none is within a day of `start` (a
+    leftover event channel from another day's game)."""
+    dates = re.findall(r"\b(20\d\d-\d\d-\d\d)\b", text)
+    return bool(dates) and all(abs((dt.date.fromisoformat(d) - start.date()).days) > 1 for d in dates)
+
+
 def _event_channel(game, m3u):
-    """A Dispatcharr channel whose name mentions both teams."""
+    """A Dispatcharr channel whose name mentions both teams (and isn't dated
+    another day)."""
     if len(game["teams"]) != 2:
         return None
+    gstart = dt.datetime.fromisoformat(game["start"].replace("Z", "+00:00"))
     for c in m3u:
-        title = " ".join(tokens(c["title"] or c["name"]))
+        raw = c["title"] or c["name"]
+        if _dated_elsewhere(raw, gstart):
+            continue
+        title = " ".join(tokens(raw))
         if all(any(re.search(rf"\b{re.escape(' '.join(tokens(n)))}\b", title) for n in names)
                for names in game["teams"]):
             return c
     return None
 
 
-def plan(ccfg, gcfg, now=None, m3u=None, game=None, epg=None, log=lambda m: None):
+# --------------------------------------------------------------------------
+# Event playlists: big lists of rotating event channels (ESPN+, Peacock...)
+# searched only for the team's games, by words in the channel name
+# --------------------------------------------------------------------------
+LEAGUE_TAGS = {
+    "hockey/nhl": ["NHL"], "basketball/nba": ["NBA"], "basketball/wnba": ["WNBA"],
+    "football/nfl": ["NFL"], "baseball/mlb": ["MLB"], "soccer/usa.1": ["MLS"],
+    "football/college-football": ["NCAAF", "College Football"],
+    "basketball/mens-college-basketball": ["NCAAB", "NCAAM", "Men's College Basketball"],
+    "basketball/womens-college-basketball": ["NCAAW", "Women's College Basketball"],
+}
+
+
+def _words_re(words):
+    words = [w for w in words if w]
+    if not words:
+        return None
+    return re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(w) for w in words) + r")(?![A-Za-z0-9])",
+                      re.I)
+
+
+def event_words(ccfg):
+    """The channel's event words ("Canes, Hurricanes, Carolina") as a list."""
+    v = ccfg.get("event_words") or ""
+    return [w.strip() for w in (v if isinstance(v, list) else re.split(r"[,;\n]+", v)) if w.strip()]
+
+
+def league_games(channels, words, sport, teams=None):
+    """Channels naming any of `words` that are games in `sport`'s league: the
+    name says the league ("NHL: 07 - Senators @ Hurricanes") or names one of
+    its teams in full ("Ottawa Senators vs. Carolina Hurricanes"). So
+    "Carolina" finds the Hurricanes but not the Carolina Panthers or Western
+    Carolina, and "Hurricanes" not the Miami Hurricanes."""
+    hit = _words_re(words)
+    if not hit:
+        return []
+    league = _words_re(LEAGUE_TAGS.get(sport, []) + [t.get("name") for t in teams or []])
+    out = []
+    for c in channels:
+        text = f"{c.get('title', '')} {c.get('name', '')}"
+        if hit.search(text) and (league is None or league.search(text)):
+            out.append(c)
+    return out
+
+
+def find_events(ccfg, gcfg, log=lambda m: None):
+    """All channels in the event playlists that are this team's league games."""
+    words, urls = event_words(ccfg), _urls(gcfg.get("dispatcharr_events"))
+    sport = ccfg.get("espn", {}).get("sport")
+    if not (words and urls):
+        return []
+    pool, seen = [], set()
+    for u in urls:
+        for c in load_m3u(u):
+            if c.get("url") not in seen:
+                seen.add(c.get("url"))
+                pool.append(c)
+    try:
+        teams = team_list(sport) if sport else []
+    except Exception as e:                       # league tag alone still works
+        log(f"ESPN team list for {sport}: {e}")
+        teams = []
+    return league_games(pool, words, sport, teams)
+
+
+def plan(ccfg, gcfg, now=None, m3u=None, game=None, epg=None, events=None, log=lambda m: None):
     """Work out the source for a channel. Returns a dict for the status and
     settings pages; `url` is None if nothing could be found."""
     overrides = dict(gcfg.get("networks", {}))
     overrides.update(ccfg.get("networks", {}))
     out = dict(game=None, candidates=[], network=None, channel=None, url=None, error=None,
-               guide=None)
+               guide=None, events=[])
     if m3u is None:
         try:
             m3u = load_all_m3u(gcfg)
@@ -428,6 +509,17 @@ def plan(ccfg, gcfg, now=None, m3u=None, game=None, epg=None, log=lambda m: None
         except Exception as e:
             out["error"] = f"ESPN schedule lookup failed: {e}"
             log(out["error"])
+    if events is None:
+        try:
+            events = find_events(ccfg, gcfg, log)
+        except Exception as e:
+            out["error"] = f"Dispatcharr event playlist: {e}"
+            log(out["error"])
+            events = []
+    out["events"] = [c["title"] for c in events]
+    if events:
+        log(f"event channels for {', '.join(event_words(ccfg))}: {len(events)}: "
+            + "; ".join(out["events"]))
     if game:
         out["game"] = dict(name=game["name"], start=game["start"], state=game["state"])
         found = []
@@ -455,6 +547,10 @@ def plan(ccfg, gcfg, now=None, m3u=None, game=None, epg=None, log=lambda m: None
                 except Exception as e:
                     out["error"] = f"Dispatcharr guide: {e}"
                     log(out["error"])
+            if not out["url"] and events:            # e.g. today's ESPN+ slot for the game
+                c = _event_channel(game, events)
+                if c:
+                    out.update(network="event channel", channel=c["title"], url=c["url"])
         if not out["url"] and found:
             b, ch, url = found[0]
             out.update(network=b["name"], channel=ch, url=url)

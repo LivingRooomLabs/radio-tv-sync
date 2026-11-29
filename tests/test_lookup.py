@@ -191,6 +191,51 @@ def profile_tests():
     ]
 
 
+# Event playlist (Dispatcharr's LiveTV profile), real names from 2026-11-28 plus traps.
+EVENTS_M3U = """#EXTM3U
+#EXTINF:-1,US (ESPN+ 141): Ottawa Senators vs. Carolina Hurricanes Oct 10 7:00PM ET (2026-10-10 19:00:00) [1080p]
+http://d/ep141-old
+#EXTINF:-1,US (ESPN+ 280): Ottawa Senators vs. Carolina Hurricanes Nov 28 6:30PM ET (2026-11-28 18:30:15) [1080p]
+http://d/ep280
+#EXTINF:-1,NHL: 07 - 7pm Senators @ Hurricanes [1080p]
+http://d/nhl07-event
+#EXTINF:-1,NHL TEAM: CAROLINA HURRICANES [1080p]
+http://d/canes-team
+#EXTINF:-1,US (ESPN+ 300): Miami Hurricanes vs. Duke Blue Devils (2026-11-28 20:00:00) [1080p]
+http://d/miami
+#EXTINF:-1,US (ESPN+ 301): Carolina Panthers vs. Atlanta Falcons (2026-11-29 13:00:00) [1080p]
+http://d/panthers
+#EXTINF:-1,US (ESPN+ 302): Western Carolina vs. Virginia (2026-12-13 12:00:00) [1080p]
+http://d/wcu
+#EXTINF:-1,US (Peacock 090): Canes Corso Dog Show [1080p]
+http://d/dogs
+"""
+NHL_TEAMS = [dict(name="Carolina Hurricanes"), dict(name="Ottawa Senators"), dict(name="New York Rangers")]
+
+
+def event_tests():
+    pool = L.parse_m3u(EVENTS_M3U)
+    words = ["Canes", "Hurricanes", "Carolina"]
+    nhl = [c["url"] for c in L.league_games(pool, words, "hockey/nhl", NHL_TEAMS)]
+    game = L.parse_game(SCHED, "7", NOW)                    # Senators at Hurricanes, 11-29 00:00Z
+    ch = dict(CH, event_words="Canes, Hurricanes, Carolina")
+    evs = L.league_games(pool, words, "hockey/nhl", NHL_TEAMS)
+    p = L.plan(ch, {"networks": {}}, m3u=M[:1], game=game, epg={"names": {}, "progs": []}, events=evs)
+    rangers = dict(game, name="Carolina Hurricanes at New York Rangers",
+                   teams=[["Hurricanes", "Carolina"], ["Rangers", "New York"]])
+    p_none = L.plan(ch, {"networks": {}}, m3u=M[:1], game=rangers, epg={"names": {}, "progs": []}, events=evs)
+    return [
+        check("event words: NHL games naming Canes/Hurricanes/Carolina, nothing else", nhl,
+              ["http://d/ep141-old", "http://d/ep280", "http://d/nhl07-event", "http://d/canes-team"]),
+        check("event words from settings text", L.event_words(ch), words),
+        check("all matching event channels are reported", len(p["events"]), 4),
+        check("today's ESPN+ event is used, not October's", (p["network"], p["url"]),
+              ("event channel", "http://d/ep280")),
+        check("no event names tonight's opponent: falls back to default", p_none["url"], "http://d/espn2"),
+        check("no words set: event playlists ignored", L.find_events(CH, {"dispatcharr_events": "http://x"}), []),
+    ]
+
+
 def main():
     g = L.parse_game(SCHED, "7", NOW)
     p_local = L.plan(CH, {"networks": {"CARNHL": "Canes Team Feed"}}, m3u=M, game=g)
@@ -217,7 +262,7 @@ def main():
         check("ESPN+ is not ESPN", L.norm("ESPN+") == L.norm("ESPN"), False),
         check("game too far ahead is ignored",
               L.parse_game(SCHED, "7", dt.datetime(2026, 11, 28, 12, 0, tzinfo=dt.timezone.utc)), None),
-    ] + guide_tests() + profile_tests()
+    ] + guide_tests() + profile_tests() + event_tests()
     print(f"\n{sum(results)}/{len(results)} passed")
     sys.exit(0 if all(results) else 1)
 

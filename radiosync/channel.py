@@ -586,10 +586,12 @@ class App:
                                   station=c.ccfg.get("station"),
                                   espn=c.ccfg.get("espn", {}),
                                   default_network=c.ccfg.get("default_network", ""),
+                                  event_words=", ".join(lookup.event_words(c.ccfg)),
                                   networks=c.ccfg.get("networks", {}))
                           for k, c in self.channels.items()},
                 networks=self.gcfg.get("networks", {}),
                 dispatcharr_m3u=self.gcfg.get("dispatcharr_m3u", ""),
+                dispatcharr_events=self.gcfg.get("dispatcharr_events", ""),
                 dispatcharr_epg=self.gcfg.get("dispatcharr_epg", ""),
                 epg_effective=lookup.epg_url(self.gcfg) or "",
                 sports=lookup.SPORTS,
@@ -643,6 +645,9 @@ class App:
             nets = {str(k): str(v) for k, v in (req.get("networks") or {}).items() if str(k).strip()}
             if nets:
                 ccfg["networks"] = nets
+            words = lookup.event_words(dict(event_words=str(req.get("event_words") or "")[:200]))
+            if words:
+                ccfg["event_words"] = ", ".join(words)
             configstore.update_json(self.channels_path,
                                     lambda d: d.setdefault("channels", {}).__setitem__(key, ccfg))
             c = self.channels.get(key)
@@ -673,26 +678,23 @@ class App:
         # Either may list several URLs (e.g. a few Dispatcharr profiles).
         m3u = " ".join(lookup._urls(str(req.get("dispatcharr_m3u") or "")))
         epg = " ".join(lookup._urls(str(req.get("dispatcharr_epg") or "")))
-        for u in lookup._urls(m3u) + lookup._urls(epg):
+        events = " ".join(lookup._urls(str(req.get("dispatcharr_events") or "")))
+        for u in lookup._urls(m3u) + lookup._urls(epg) + lookup._urls(events):
             configstore.check_url(u)
         nets = {str(k).strip(): str(v).strip() for k, v in (req.get("networks") or {}).items()
                 if str(k).strip()}
 
         def upd(d):
             d["dispatcharr_m3u"] = m3u
-            if epg:
-                d["dispatcharr_epg"] = epg
-            else:
-                d.pop("dispatcharr_epg", None)
+            for k, v in (("dispatcharr_epg", epg), ("dispatcharr_events", events)):
+                if v:
+                    d[k] = v
+                else:
+                    d.pop(k, None)
             d["networks"] = nets
         with self.lock:
             configstore.update_json(self.channels_path, upd)
-            self.gcfg["dispatcharr_m3u"] = m3u
-            if epg:
-                self.gcfg["dispatcharr_epg"] = epg
-            else:
-                self.gcfg.pop("dispatcharr_epg", None)
-            self.gcfg["networks"] = nets
+            upd(self.gcfg)
         lookup.clear_cache()
         self.log("settings: networks saved")
 

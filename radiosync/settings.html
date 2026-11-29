@@ -98,6 +98,11 @@
     <div class="sub" style="margin-top:6px">Games on rotating event channels (ESPN+, league
       packages, team feeds) are found by searching the guide for both teams' names when the
       channel is tuned. The guide is re-read every 15 minutes.</div>
+    <label for="events" style="margin-top:12px">Event playlists (optional)</label>
+    <input id="events" placeholder="e.g. http://DISPATCHARR:9191/output/m3u/LiveTV">
+    <div class="sub" style="margin-top:6px">Big lists of event channels (ESPN+, Peacock...). Only
+      channels that are the team's league games and name one of the channel's event words are
+      used, e.g. "Ottawa Senators vs. Carolina Hurricanes" for the words Canes, Hurricanes, Carolina.</div>
     <label style="margin-top:12px">Network mappings (ESPN name &rarr; Dispatcharr channel or stream URL)</label>
     <table><tbody id="netRows"></tbody></table>
     <div class="actions">
@@ -226,6 +231,9 @@ async function showPreview(key, box) {
       if (!c.found) row.append(" ", h("button", { onclick: () => addNetRow(c.name, "", true) }, "Map it"));
       box.append(row);
     }
+    if (p.events && p.events.length) box.append(h("div", {},
+      h("span", { class: "pill ok" }, p.events.length + " event channel" + (p.events.length > 1 ? "s" : "")), " ",
+      p.events.join(" · ")));
     if (p.guide) box.append(h("div", {},
       h("span", { class: "pill " + (p.guide.channel ? "ok" : "bad") }, p.guide.channel ? "guide" : "not in guide"), " ",
       p.guide.channel ? p.guide.title : "No guide entry names both teams now or in the next 30 minutes",
@@ -276,18 +284,21 @@ function channelForm(key, c, isNew) {
   teamsLoading = loadTeams();
   const def = h("input", { value: c.default_network || "", list: "dispatcharrList",
                            placeholder: "Used when the game's network isn't found" });
+  const words = h("input", { value: c.event_words || "",
+                             placeholder: "e.g. Canes, Hurricanes, Carolina" });
   const note = h("div", { class: "note" });
   const form = h("div", {},
     h("div", { class: "grid" },
       field("Channel name", name), field("Channel number", number),
       field("Radio station", station), field("Key (used in the stream URL)", keyIn),
       field("Sport", sport), h("div", {}, h("label", {}, "Team"), team, teamNote, teamList),
-      field("Default network", def, true)),
+      field("Default network", def, true),
+      field("Event channel words (searched in the event playlists; any word, league games only)", words, true)),
     note,
     h("div", { class: "actions" },
       h("button", { class: "primary", onclick: async () => {
         const body = { key: keyIn.value.trim(), name: name.value, number: number.value,
-          station: station.value, default_network: def.value,
+          station: station.value, default_network: def.value, event_words: words.value,
           espn: { sport: sport.value, team_id: teamId.v }, networks: c.networks || {} };
         if (sport.value) { await teamsLoading; matchTeam(true); body.espn.team_id = teamId.v; }
         if (sport.value && !teamId.v) { note.className = "note bad"; note.textContent = "Pick a team from the list."; return; }
@@ -368,6 +379,7 @@ function addNetRow(name, value, focus) {
 function renderNets() {
   $("m3u").value = S.dispatcharr_m3u || "";
   $("epg").value = S.dispatcharr_epg || "";
+  $("events").value = S.dispatcharr_events || "";
   $("epg").placeholder = S.epg_effective ? "Using " + S.epg_effective : "Leave blank to use the guide next to the M3U";
   $("netRows").innerHTML = "";
   for (const [k, v] of Object.entries(S.networks || {})) addNetRow(k, v);
@@ -393,7 +405,8 @@ $("saveNets").onclick = async () => {
     if (n.value.trim()) networks[n.value.trim()] = v.value.trim();
   }
   if (await save("/api/settings/networks", { dispatcharr_m3u: $("m3u").value.trim(),
-                                             dispatcharr_epg: $("epg").value.trim(), networks }, "TV source saved."))
+                                             dispatcharr_epg: $("epg").value.trim(),
+                                             dispatcharr_events: $("events").value.trim(), networks }, "TV source saved."))
     loadDispatcharr(true);
 };
 
