@@ -69,6 +69,26 @@ def check_key(key):
     return key
 
 
+NUMBER_RE = re.compile(r"^\d{1,5}(?:\.\d{1,3})?$")
+
+
+def check_numbers(numbers):
+    """{channel key: number} -> the same with numbers cleaned. A number is what
+    the IPTV player shows: digits with an optional dot part ("9001", "1.1").
+    Blank is allowed (the player numbers it); two channels can't share one."""
+    out, seen = {}, {}
+    for key, n in numbers.items():
+        n = str(n or "").strip()
+        if n and not NUMBER_RE.match(n):
+            raise ValueError(f"channel number {n!r}: use digits, optionally with a dot, like 9001 or 1.1")
+        if n and n in seen:
+            raise ValueError(f"channel number {n} is used by both {seen[n]} and {key}")
+        if n:
+            seen[n] = key
+        out[key] = n
+    return out
+
+
 def check_url(url):
     if not isinstance(url, str) or not re.match(r"https?://[^\s]+$", url.strip()):
         raise ValueError("stream URL must start with http:// or https://")

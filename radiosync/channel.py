@@ -637,8 +637,10 @@ class App:
             espn = req.get("espn") or {}
             if espn.get("sport") and espn["sport"] not in lookup.SPORTS and "/" not in espn["sport"]:
                 raise ValueError("unknown sport")
+            others = {k: c.ccfg.get("number", "") for k, c in self.channels.items() if k != key}
+            number = configstore.check_numbers(dict(others, **{key: req.get("number")}))[key]
             ccfg = dict(name=str(req.get("name") or "").strip()[:60] or key,
-                        number=str(req.get("number") or "").strip()[:8],
+                        number=number,
                         station=station,
                         espn=dict(sport=str(espn.get("sport", "")), team_id=str(espn.get("team_id", ""))),
                         default_network=str(req.get("default_network") or "").strip())
@@ -662,6 +664,26 @@ class App:
                 if station != old_station:
                     c.set_station(station)
         self.log(f"settings: channel {key} saved")
+
+    def save_numbers(self, req):
+        """Every channel's number at once: {"numbers": {key: "1.1", ...}}."""
+        with self.lock:
+            want = {k: c.ccfg.get("number", "") for k, c in self.channels.items()}
+            for k, n in (req.get("numbers") or {}).items():
+                if k not in want:
+                    raise ValueError(f"unknown channel {k}")
+                want[k] = n
+            nums = configstore.check_numbers(want)
+
+            def upd(d):
+                for k, n in nums.items():
+                    if k in d.get("channels", {}):
+                        d["channels"][k]["number"] = n
+            configstore.update_json(self.channels_path, upd)
+            for k, n in nums.items():
+                self.channels[k].ccfg["number"] = n
+        self.log("settings: channel numbers saved: "
+                 + ", ".join(f"{k}={n or '(none)'}" for k, n in nums.items()))
 
     def delete_channel(self, key):
         with self.lock:
@@ -885,6 +907,8 @@ def make_server(app, host, port):
                         app.delete_channel(req.get("key"))
                     else:
                         app.save_channel(req)
+                elif what == "numbers":
+                    app.save_numbers(req)
                 elif what == "networks":
                     app.save_networks(req)
                 elif what == "general":

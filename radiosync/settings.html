@@ -79,6 +79,16 @@
   <div id="channels"></div>
   <button id="addChannel">+ Add channel</button>
 
+  <h2>Channel numbers</h2>
+  <div class="card">
+    <div class="sub">The numbers your IPTV player shows for these channels, e.g. <code>9001</code> or
+      <code>1.1</code>. Leave one blank to let the player number it. After saving, refresh the
+      playlist in your player (Channels DVR: Settings &rarr; Sources &rarr; this source &rarr; Refresh).</div>
+    <table><tbody id="numRows"></tbody></table>
+    <div class="note" id="numNote"></div>
+    <div class="actions"><button class="primary" id="saveNums">Save numbers</button></div>
+  </div>
+
   <h2>Radio stations</h2>
   <div id="stations"></div>
   <button id="addStation">+ Add station</button>
@@ -246,7 +256,7 @@ async function showPreview(key, box) {
 
 function channelForm(key, c, isNew) {
   const name = h("input", { value: c.name || "", placeholder: "UVA + Radio" });
-  const number = h("input", { value: c.number || "", placeholder: "9001", inputmode: "numeric" });
+  const number = h("input", { value: c.number || "", placeholder: "9001 or 1.1", inputmode: "decimal" });
   const keyIn = h("input", { value: key || "", placeholder: "uva" });
   if (!isNew) keyIn.disabled = true;
   name.oninput = () => { if (isNew && !keyIn._touched) keyIn.value = slug(name.value.replace(/\+.*$/, "")); };
@@ -426,12 +436,34 @@ function renderServer() {
   $("pwChange").classList.toggle("hidden", S.password_env);
 }
 
+// ---------------------------------------------------------------- channel numbers
+function renderNumbers() {
+  const rows = $("numRows"); rows.innerHTML = "";
+  const keys = Object.keys(S.channels);
+  if (!keys.length) rows.append(h("tr", {}, h("td", { class: "sub" }, "No channels yet.")));
+  for (const k of keys) {
+    const c = S.channels[k];
+    const n = h("input", { value: c.number || "", placeholder: "e.g. 1.1", inputmode: "decimal",
+                           "data-key": k, "aria-label": "Number for " + (c.name || k) });
+    rows.append(h("tr", {}, h("td", {}, c.name || k, h("div", { class: "sub" }, k)), h("td", {}, n)));
+  }
+}
+$("saveNums").onclick = async () => {
+  const numbers = {};
+  for (const i of $("numRows").querySelectorAll("input[data-key]")) numbers[i.dataset.key] = i.value.trim();
+  const note = $("numNote");
+  const bad = Object.values(numbers).find(n => n && !/^\d{1,5}(\.\d{1,3})?$/.test(n));
+  if (bad) { note.className = "note bad"; note.textContent = "\"" + bad + "\": use digits, optionally with a dot, like 9001 or 1.1."; return; }
+  note.className = "note"; note.textContent = "";
+  await save("/api/settings/numbers", { numbers }, "Channel numbers saved. Refresh the playlist in your IPTV player.");
+};
+
 function render() {
   const setup = !S.password_set;
   $("setup").classList.toggle("hidden", !setup);
   $("main").classList.toggle("hidden", setup);
   if (setup) return;
-  renderChannels(); renderStations(); renderNets(); renderServer();
+  renderChannels(); renderNumbers(); renderStations(); renderNets(); renderServer();
 }
 
 $("setPw").onclick = async () => {
