@@ -15,9 +15,11 @@ UTC = dt.timezone.utc
 NOW = dt.datetime(2026, 11, 28, 23, 0, tzinfo=UTC)
 
 
-def team(tid, name, side):
-    return dict(id=tid, homeAway=side, team=dict(id=tid, displayName=name,
-                                                 logos=[dict(href=f"http://logo/{tid}.png")]))
+def team(tid, name, side, location=None, short=None):
+    t = dict(id=tid, displayName=name, logos=[dict(href=f"http://logo/{tid}.png")])
+    if location:
+        t.update(location=location, shortDisplayName=short)
+    return dict(id=tid, homeAway=side, team=t)
 
 
 def event(date, state, name, comps, bcs):
@@ -30,17 +32,20 @@ CANES = dict(events=[
     event("2026-11-26T00:00Z", "post", "Flyers at Hurricanes",
           [team("7", "Carolina Hurricanes", "home"), team("15", "Philadelphia Flyers", "away")], ["TNT"]),
     event("2026-11-29T00:00Z", "in", "Ottawa Senators at Carolina Hurricanes",
-          [team("7", "Carolina Hurricanes", "home"), team("14", "Ottawa Senators", "away")],
+          [team("7", "Carolina Hurricanes", "home", "Carolina", "Hurricanes"),
+           team("14", "Ottawa Senators", "away", "Ottawa", "Senators")],
           ["ESPN+", "CARNHL"]),
     event("2026-12-01T00:00Z", "pre", "Carolina Hurricanes at New York Rangers",
-          [team("7", "Carolina Hurricanes", "away"), team("13", "New York Rangers", "home")],
+          [team("7", "Carolina Hurricanes", "away", "Carolina", "Hurricanes"),
+           team("13", "New York Rangers", "home", "New York", "Rangers")],
           ["ESPN+", "MSG", "CARNHL"]),
     event("2027-01-30T00:00Z", "pre", "Too far ahead",
           [team("7", "Carolina Hurricanes", "home"), team("1", "Boston Bruins", "away")], []),
 ])
 UVA = dict(events=[
     event("2026-12-03T00:15Z", "pre", "Kentucky Wildcats at Virginia Cavaliers",
-          [team("258", "Virginia Cavaliers", "home"), team("96", "Kentucky Wildcats", "away")], ["ESPN"]),
+          [team("258", "Virginia Cavaliers", "home", "Virginia", "Virginia"),
+           team("96", "Kentucky Wildcats", "away", "Kentucky", "Kentucky")], ["ESPN"]),
 ])
 CHANNELS = [
     dict(key="canes", name="Canes + Radio", sport="hockey/nhl", team_id="7", station="99.9 The Fan"),
@@ -81,6 +86,7 @@ def main():
     canes, uva, none = progs["grs-canes"], progs["grs-uva"], progs["grs-none"]
     games = [p for p in canes if p["sub"]]
     tonight = games[0]
+    uva_game_start = [p for p in uva if p["sub"]][0]["start"]
     late = NOW.replace(hour=2) + dt.timedelta(days=1, minutes=50)   # 02:50 UTC, game still on
     _, p_ot = parse(epg.build(CHANNELS[:1], schedules, late))
     ot = [p for p in p_ot["grs-canes"] if p["sub"] and "Senators" in p["sub"]][0]
@@ -102,10 +108,22 @@ def main():
               (["Sports", "Sports event", "Hockey"], True)),
         check("description names radio and TV", tonight["desc"],
               "Ottawa Senators at Carolina Hurricanes. Radio call: 99.9 The Fan. TV: ESPN+, CARNHL."),
-        check("filler between games is the channel name", {p["title"] for p in canes if not p["sub"]},
-              {"Canes + Radio"}),
+        check("filler is titled with the next game (pro: nicknames), then the channel name",
+              list(dict.fromkeys(p["title"] for p in canes if not p["sub"])),
+              ["Next: Senators at Hurricanes, Sat 11/28 7:00 PM",
+               "Next: Hurricanes at Rangers, Mon 11/30 7:00 PM", "Canes + Radio"]),
+        check("college filler title uses school names",
+              {p["title"] for p in uva if not p["sub"] and p["start"] < uva_game_start},
+              {"Next: Kentucky at Virginia, Wed 12/2 7:15 PM"}),
         check("filler says what's next", [p["desc"] for p in canes if not p["sub"]][0].startswith(
               "No game on. Next: Ottawa Senators at Carolina Hurricanes"), True),
+        check("neutral site is 'vs.'", epg._matchup(dict(neutralSite=True, competitors=[
+              team("258", "Virginia Cavaliers", "home", "Virginia", "Virginia"),
+              team("96", "Kentucky Wildcats", "away", "Kentucky", "Kentucky")]),
+              "basketball/mens-college-basketball"), "Kentucky vs. Virginia"),
+        check("no short names from ESPN: full names", epg._matchup(dict(competitors=[
+              team("7", "Carolina Hurricanes", "home"), team("15", "Philadelphia Flyers", "away")]),
+              "hockey/nhl"), "Philadelphia Flyers at Carolina Hurricanes"),
         check("no gaps or overlaps (canes)", contiguous(canes), True),
         check("no gaps or overlaps (uva)", contiguous(uva), True),
         check("filler blocks are at most 4 h",

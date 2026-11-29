@@ -2,8 +2,9 @@
 
 Served at /epg.xml next to the playlist. Every channel gets its team's games
 for the next two weeks (title like "NHL Hockey", episode "Ottawa Senators at
-Carolina Hurricanes"), with "<channel name>" filler blocks in between so the
-guide never shows a gap. Channel ids match the playlist's tvg-id ("grs-<key>").
+Carolina Hurricanes"), with filler blocks in between, titled with the next game
+("Next: Hurricanes at Rangers, Mon 11/30 7:00 PM"), so the guide never shows a
+gap and the grid always says when the team plays next. Channel ids match the playlist's tvg-id ("grs-<key>").
 """
 import datetime as dt
 import threading
@@ -63,20 +64,44 @@ def team_games(data, team_id, sport, lo, hi):
                 bcs.append(nm)
         logos = mine[0].get("team", {}).get("logos") or []
         out.append(dict(start=start, stop=stop, name=ev.get("name", ""), state=state,
+                        short=_matchup(comp, sport) or ev.get("name", ""),
                         broadcasts=bcs, logo=logos[0].get("href") if logos else None))
     out.sort(key=lambda g: g["start"])
     return out
 
 
-def _local(d):
-    """'Mon 11/30 7:00 PM ET' (US Eastern, which is what ESPN schedules use)."""
+def _matchup(comp, sport):
+    """'Kentucky at Virginia' (college: school name) or 'Hurricanes at Rangers'
+    (pro: nickname, since 'New York' alone is ambiguous); 'vs.' at a neutral site."""
+    field = "location" if "college" in (sport or "") else "shortDisplayName"
+    side = {}
+    for c in comp.get("competitors", []):
+        t = c.get("team", {})
+        side[c.get("homeAway")] = t.get(field) or t.get("shortDisplayName") or t.get("displayName")
+    if not (side.get("home") and side.get("away")):
+        return None
+    return f"{side['away']} {'vs.' if comp.get('neutralSite') else 'at'} {side['home']}"
+
+
+def _eastern(d):
+    """d in US Eastern (what ESPN schedules use) and its label; UTC if tzdata is missing."""
     try:
         from zoneinfo import ZoneInfo
-        d = d.astimezone(ZoneInfo("America/New_York"))
-        tz = "ET"
+        return d.astimezone(ZoneInfo("America/New_York")), "ET"
     except Exception:
-        tz = "UTC"
+        return d.astimezone(dt.timezone.utc), "UTC"
+
+
+def _local(d):
+    """'Mon 11/30 7:00 PM ET'."""
+    d, tz = _eastern(d)
     return d.strftime("%a %m/%d %I:%M %p").replace(" 0", " ") + f" {tz}"
+
+
+def _short_time(d):
+    """'Wed 12/2 7:15 PM', for guide titles (Eastern time, no zone, to stay short)."""
+    d, _ = _eastern(d)
+    return f"{d:%a} {d.month}/{d.day} {d.hour % 12 or 12}:{d:%M %p}"
 
 
 def _sub(parent, tag, text=None, **attrs):
@@ -151,15 +176,19 @@ def _game_desc(g, ch):
 
 
 def _filler(cid, name, a, b, next_game):
-    """Blocks of at most FILLER_MAX covering [a, b); the last one ends at b."""
+    """Blocks of at most FILLER_MAX covering [a, b); the last one ends at b.
+    Titled with the next game so the guide grid shows it, else the channel name."""
     out = []
-    desc = (f"No game on. Next: {next_game['name']}, {_local(next_game['start'])}."
-            if next_game else "No game scheduled in the next two weeks.")
+    if next_game:
+        title = f"Next: {next_game['short']}, {_short_time(next_game['start'])}"
+        desc = f"No game on. Next: {next_game['name']}, {_local(next_game['start'])}."
+    else:
+        title, desc = name, "No game scheduled in the next two weeks."
     while a < b:
         end = min(b, a + FILLER_MAX)
         if b - end < dt.timedelta(minutes=30):       # no sliver blocks before a game
             end = b
-        out.append((cid, a, end, dict(title=name, desc=desc)))
+        out.append((cid, a, end, dict(title=title, desc=desc)))
         a = end
     return out
 

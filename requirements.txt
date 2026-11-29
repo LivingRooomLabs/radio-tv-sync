@@ -5,6 +5,7 @@ scipy==1.18.1
 SoundCard==0.4.6
 sounddevice==0.5.6
 typing_extensions==4.16.0
+tzdata==2026.6
 winrt-runtime==4.2.1
 winrt-Windows.Foundation==4!10.0.28000.2957
 winrt-Windows.Foundation.Collections==4!10.0.28000.2957
