@@ -90,7 +90,9 @@ and arm64).
    - **Channels:** one per team.
 5. **Add the playlist** `http://HOST:8766/channels.m3u` to your IPTV player.
    - In Channels DVR: **Settings → Sources → Add Source → Custom Channels**, format
-     **MPEG-TS**, and choose to prefer channel numbers from the M3U.
+     **MPEG-TS**, and choose to prefer channel numbers from the M3U. For listings,
+     set the source's **XMLTV guide** to `http://HOST:8766/epg.xml` (see
+     [TV guide](#tv-guide)).
 6. **Check the status page** at `http://HOST:8766/`, which also works on a
    phone. Tune the channel a few minutes before the game; it shows **Listening
    for a match** and then **Synced**, usually within a minute or two of game
@@ -107,12 +109,18 @@ in `./data` are kept.
 - **Channels:** one per team. Pick the team by name (sport, then start typing),
   its radio station, and a channel name and number. Changing a channel's station
   switches the radio right away. **Today's game** shows the game ESPN lists, each
-  network it's on, and which Dispatcharr channel each one matched.
+  network it's on, which Dispatcharr channel each one matched, and any event
+  channels found. **Event channel words** (e.g. `Canes, Hurricanes, Carolina`)
+  pick the team's games out of the event playlists (see
+  [How games are matched](#how-games-are-matched-to-channels)).
+- **Channel numbers:** every channel's number in one place, such as `9001` or
+  `1.1`. Two channels can't share one. Refresh the playlist in your IPTV player
+  afterwards.
 - **Radio stations:** add, edit or delete stations. **Test stream** checks that
   a URL plays before you save it. Editing a station's URL reconnects every
   channel using it.
-- **TV source:** the Dispatcharr playlist and guide URLs, and any network
-  mappings (below).
+- **TV source:** the Dispatcharr playlist (one or more) and guide URLs, optional
+  event playlists, and any network mappings (below).
 - **Server:** the address used in the playlist, and the settings password.
 
 The settings page always needs a password. You create it on your first visit,
@@ -121,6 +129,21 @@ put it in `GRS_ADMIN_PASSWORD` in `docker-compose.yml`. Forgot it? Delete the
 `admin_password_hash` line from `data/channels.json` and restart; the page asks
 for a new one. The status page, playlist and channel streams don't need the
 password, so IPTV players can reach them.
+
+### TV guide
+
+`http://HOST:8766/epg.xml` is an XMLTV guide for the channels, built from each
+team's ESPN schedule for the next two weeks; the playlist points to it
+(`url-tvg`), and Channels DVR can read it as the source's XMLTV guide.
+
+- **Games** are titled by sport (`NHL Hockey`, `College Basketball`) with the
+  matchup as the episode (`Ottawa Senators at Carolina Hurricanes`), and list
+  the radio station and TV networks. A game still on past its slot (overtime)
+  keeps its block.
+- **Between games** the blocks are titled with the next game, so the guide grid
+  shows it: `Next: Hurricanes at Rangers, Mon 11/30 7:00 PM` (US Eastern). With
+  no game in the two weeks, they show the channel name.
+- ESPN is re-read at most every 30 minutes; the guide is rebuilt every 15.
 
 ### Finding radio stream URLs
 
@@ -160,7 +183,15 @@ stream**. If it plays there, the app can use it.
    on now or starts within 30 minutes, and uses that channel. Guide entries
    marked `Upcoming:` or `Ended:`, or dated another day, rank lower or are
    skipped.
-5. If that fails too: a Dispatcharr channel named like the streaming service, a
+5. Next, the **event playlists** (`dispatcharr_events`, e.g. a Dispatcharr
+   profile holding thousands of ESPN+ or Peacock event channels) are searched by
+   name: every channel that names one of the channel's **event words** and is a
+   game in the team's league (its name says the league, like `NHL`, or names one
+   of its teams in full, like `Ottawa Senators`) is listed, and the one that also
+   names today's opponent, and isn't dated another day, is used. So the words
+   `Canes, Hurricanes, Carolina` find `US (ESPN+ 280): Ottawa Senators vs.
+   Carolina Hurricanes` but not the Miami Hurricanes or the Carolina Panthers.
+6. If that fails too: a Dispatcharr channel named like the streaming service, a
    channel whose name mentions both teams, then the channel's
    `default_network`.
 
@@ -314,6 +345,8 @@ The remote's controls:
 
 - `python tests/test_lookup.py`: game lookup and Dispatcharr channel matching,
   offline.
+- `python tests/test_epg.py`: the XMLTV guide, offline.
+- `python tests/test_settings.py`: settings checks such as channel numbers.
 - `python tests/test_sync_offline.py <dir>`: matcher accuracy on recordings.
 - `python tests/e2e_sim.py <tv_delay> <radio_delay> [--pause-test]`: end-to-end
   alignment test of browser mode, using virtual devices.
