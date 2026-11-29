@@ -41,7 +41,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import configstore, lookup
+from . import configstore, epg, lookup
 from .engine import BLOCK, CH, DEBUG, SR, Engine
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -510,6 +510,18 @@ class App:
         self.log = log
         self.lock = threading.RLock()
         self.channels = {k: Channel(k, c, gcfg, main_cfg, log) for k, c in gcfg["channels"].items()}
+        self.guide = epg.Guide(log)
+
+    def guide_xml(self):
+        """XMLTV for every channel: its team's games from ESPN, filler between."""
+        with self.lock:
+            chans = []
+            for k, c in self.channels.items():
+                espn = c.ccfg.get("espn", {})
+                st = self.main_cfg["stations"].get(c.ccfg.get("station"), {})
+                chans.append(dict(key=k, name=c.name, sport=espn.get("sport"),
+                                  team_id=espn.get("team_id"), station=st.get("name")))
+        return self.guide.xml(chans)
 
     # ---- settings password: GRS_ADMIN_PASSWORD, else one chosen on the first
     # visit to /settings (stored hashed in channels.json)
@@ -763,7 +775,8 @@ def make_server(app, host, port):
             q = urllib.parse.parse_qs(qs)
             ip = app.public_host()
             if path in ("/channels.m3u", "/playlist.m3u"):
-                lines = ["#EXTM3U"]
+                guide = f"http://{ip}:{port}/epg.xml"
+                lines = [f'#EXTM3U url-tvg="{guide}" x-tvg-url="{guide}"']
                 for k, c in app.snapshot():
                     num = c.ccfg.get("number", "")
                     lines.append(f'#EXTINF:-1 tvg-id="grs-{k}" tvg-chno="{num}" '
@@ -793,6 +806,12 @@ def make_server(app, host, port):
                 finally:
                     ch.remove_client(q)
                     ch.log("viewer disconnected")
+            elif path in ("/epg.xml", "/guide.xml"):
+                try:
+                    self._send(app.guide_xml(), "application/xml; charset=utf-8")
+                except Exception as e:
+                    app.log(f"guide: {e}")
+                    self.send_error(500)
             elif path == "/api/status":
                 self._json({k: c.status() for k, c in app.snapshot()})
             elif path == "/":
@@ -810,7 +829,9 @@ def make_server(app, host, port):
                         "<title>Radio Sync channels</title><body style='font-family:sans-serif;"
                         "background:#111;color:#eee;padding:16px'><h1>Radio Sync channels</h1>"
                         f"<p>Playlist for your IPTV player: <a style='color:#8cf' "
-                        f"href='/channels.m3u'>http://{ip}:{port}/channels.m3u</a> &middot; "
+                        f"href='/channels.m3u'>http://{ip}:{port}/channels.m3u</a><br>"
+                        f"Guide (XMLTV): <a style='color:#8cf' href='/epg.xml'>"
+                        f"http://{ip}:{port}/epg.xml</a> &middot; "
                         "<a style='color:#8cf' href='/settings'>Settings</a></p>"
                         + ("".join(rows) or "<p>No channels yet. Open <a style='color:#8cf' "
                                             "href='/settings'>Settings</a> to set them up.</p>"))
