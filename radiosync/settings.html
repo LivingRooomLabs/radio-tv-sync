@@ -85,14 +85,16 @@
 
   <h2>TV source (Dispatcharr)</h2>
   <div class="card">
-    <label for="m3u">Dispatcharr M3U URL</label>
-    <input id="m3u" placeholder="http://DISPATCHARR:9191/output/m3u">
-    <div class="sub" style="margin-top:6px">Games are matched to Dispatcharr channels by the network
+    <label for="m3u">Dispatcharr M3U URL(s)</label>
+    <input id="m3u" placeholder="http://DISPATCHARR:9191/output/m3u/PROFILE">
+    <div class="sub" style="margin-top:6px">To search only some channels, list one or more Dispatcharr
+      profile playlists separated by spaces, e.g. <code>…/output/m3u/Sports …/output/m3u/NHL</code>.
+      Games are matched to Dispatcharr channels by the network
       name ESPN lists (FOX, TNT, ESPN+, a regional network...). Add a mapping below when a name
       doesn't match on its own.</div>
     <div class="note" id="m3uNote"></div>
     <label for="epg" style="margin-top:12px">Dispatcharr guide (XMLTV) URL</label>
-    <input id="epg" placeholder="Leave blank to use the guide next to the M3U">
+    <input id="epg" placeholder="Leave blank to use each playlist's own guide">
     <div class="sub" style="margin-top:6px">Games on rotating event channels (ESPN+, league
       packages, team feeds) are found by searching the guide for both teams' names when the
       channel is tuned. The guide is re-read every 15 minutes.</div>

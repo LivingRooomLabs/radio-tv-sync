@@ -126,12 +126,78 @@ def guide_tests():
     ]
 
 
+# Channel names as they appear in a real Dispatcharr profile.
+PROFILE_M3U = """#EXTM3U
+#EXTINF:-1,USA TNT(BK)
+http://d/tnt
+#EXTINF:-1,USA TBS
+http://d/tbs
+#EXTINF:-1,USA ACC NETWORK
+http://d/accn
+#EXTINF:-1,GO: NHL NETWORK
+http://d/nhlnet
+#EXTINF:-1,GO: BIG TEN
+http://d/btn
+#EXTINF:-1,YES NETWORK
+http://d/yes
+#EXTINF:-1,USA Network
+http://d/usa
+"""
+
+
+def profile_tests():
+    m = L.parse_m3u(PROFILE_M3U)
+    url = lambda n: (L._find_channel(n, m) or {}).get("url")
+    two = {"dispatcharr_m3u": "http://d:9191/output/m3u/Sports, http://d:9191/output/m3u/NHL"}
+    pages = {"http://d:9191/output/m3u/Sports": "#EXTM3U\n#EXTINF:-1,USA TBS\nhttp://d/tbs\n",
+             "http://d:9191/output/m3u/NHL": "#EXTM3U\n#EXTINF:-1,NHL 07\nhttp://d/nhl07\n"
+                                             "#EXTINF:-1,TBS\nhttp://d/tbs\n"}
+    real_text, real_epg = L._get_text, L.load_epg
+    L._get_text = lambda u, ttl: pages[u]
+    guides = {"http://g/ok": dict(names={"1": "NHL 07"}, progs=[("1", NOW, NOW, "NHL Hockey: A at B")])}
+
+    def fake_epg(u):
+        if u not in guides:
+            raise OSError("guide down")
+        return guides[u]
+    L.load_epg = fake_epg
+    logged = []
+    try:
+        merged = L.load_all_m3u(two)
+        epg = L.load_all_epg(["http://g/down", "http://g/ok"], logged.append)
+        try:
+            L.load_all_epg(["http://g/down"])
+            all_down = "no error"
+        except OSError:
+            all_down = "raised"
+    finally:
+        L._get_text, L.load_epg = real_text, real_epg
+    return [
+        check("'USA TNT(BK)' is TNT", url("TNT"), "http://d/tnt"),
+        check("'USA TBS' is TBS", url("TBS"), "http://d/tbs"),
+        check("'USA ACC NETWORK' is ACCN", url("ACCN"), "http://d/accn"),
+        check("'GO: NHL NETWORK' is NHL NET", url("NHL NET"), "http://d/nhlnet"),
+        check("'GO: BIG TEN' is BTN", url("BTN"), "http://d/btn"),
+        check("'YES NETWORK' is YES", url("YES"), "http://d/yes"),
+        check("'USA Network' keeps its name", (L.tokens("USA Network"), url("USA NET")),
+              (["USA", "NETWORK"], "http://d/usa")),
+        check("several playlists: one guide per profile", L.epg_urls(two),
+              ["http://d:9191/output/epg/Sports", "http://d:9191/output/epg/NHL"]),
+        check("explicit guide URL wins", L.epg_urls(dict(two, dispatcharr_epg="http://x/epg")), ["http://x/epg"]),
+        check("several playlists merged, duplicates once", [c["url"] for c in merged],
+              ["http://d/tbs", "http://d/nhl07"]),
+        check("one guide down: the others still used, and logged", (len(epg["progs"]), len(logged)), (1, 1)),
+        check("every guide down: error", all_down, "raised"),
+    ]
+
+
 def main():
     g = L.parse_game(SCHED, "7", NOW)
     p_local = L.plan(CH, {"networks": {"CARNHL": "Canes Team Feed"}}, m3u=M, game=g)
     p_event = L.plan(CH, {"networks": {}}, m3u=M, game=g)
     p_off = L.plan(CH, {"networks": {"CARNHL": ""}}, m3u=M, game=g)
-    p_none = L.plan(CH, {"networks": {}}, m3u=M, game=None)
+    # No team set, so nothing is looked up (game=None alone would ask ESPN live).
+    p_none = L.plan(dict(CH, espn={}), {"networks": {}}, m3u=M, game=None)
     p_url = L.plan(dict(CH, default_network="ESPN"), {"networks": {"ESPN": "http://legacy/espn"}},
                    m3u=[], game=None)
     nat = L.parse_game(dict(events=[event("2026-11-28T22:30Z", "in", CANES,
@@ -151,7 +217,7 @@ def main():
         check("ESPN+ is not ESPN", L.norm("ESPN+") == L.norm("ESPN"), False),
         check("game too far ahead is ignored",
               L.parse_game(SCHED, "7", dt.datetime(2026, 11, 28, 12, 0, tzinfo=dt.timezone.utc)), None),
-    ] + guide_tests()
+    ] + guide_tests() + profile_tests()
     print(f"\n{sum(results)}/{len(results)} passed")
     sys.exit(0 if all(results) else 1)
 

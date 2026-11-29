@@ -670,11 +670,11 @@ class App:
 
     # ---- networks
     def save_networks(self, req):
-        m3u = str(req.get("dispatcharr_m3u") or "").strip()
-        epg = str(req.get("dispatcharr_epg") or "").strip()
-        for u in (m3u, epg):
-            if u:
-                configstore.check_url(u)
+        # Either may list several URLs (e.g. a few Dispatcharr profiles).
+        m3u = " ".join(lookup._urls(str(req.get("dispatcharr_m3u") or "")))
+        epg = " ".join(lookup._urls(str(req.get("dispatcharr_epg") or "")))
+        for u in lookup._urls(m3u) + lookup._urls(epg):
+            configstore.check_url(u)
         nets = {str(k).strip(): str(v).strip() for k, v in (req.get("networks") or {}).items()
                 if str(k).strip()}
 
@@ -706,9 +706,8 @@ class App:
     def dispatcharr_channels(self, refresh=False):
         if refresh:
             lookup.clear_cache()
-        url = self.gcfg.get("dispatcharr_m3u")
         return [dict(title=c["title"], group=c["group"], number=c["number"])
-                for c in lookup.load_m3u(url)] if url else []
+                for c in lookup.load_all_m3u(self.gcfg)]
 
 
 # --------------------------------------------------------------------------

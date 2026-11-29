@@ -4,6 +4,8 @@
    tagged National, Home or Away (works for every league, no filters needed).
 2. Each broadcast name ("FOX", "ESPN+", "CARNHL", "MNMT2"...) is matched to a
    channel in Dispatcharr's M3U, or to an entry in the `networks` overrides.
+   `dispatcharr_m3u` may list several playlists (e.g. Dispatcharr profiles), so
+   only the channels in those profiles are searched; each one's guide is used.
 3. TV networks found that way are tried in order: the team's own local feed,
    then national, then the opponent's local feed.
 4. Otherwise (streaming services and team feeds usually play on rotating event
@@ -82,6 +84,8 @@ def tokens(name):
     s = name.upper()
     s = re.sub(r"^\s*\d+\s*[|:.\-]\s*", "", s)          # "123 | " channel number
     s = re.sub(rf"^\s*{_COUNTRY}\s*[|:\-]\s*", "", s)   # "US: " / "US | "
+    s = re.sub(rf"^\s*{_COUNTRY}\s+(?!NETWORK\b)(?=\S)", "", s)  # "USA TBS" (but not "USA NETWORK")
+    s = re.sub(r"^\s*GO\s*:\s*", "", s)                  # "GO: NHL NETWORK"
     s = re.sub(r"\((?:[^)]*)\)|\[(?:[^\]]*)\]", " ", s)  # "(East)", "[Backup]"
     s = s.replace("+", " PLUS ").replace("&", " AND ")
     return [t for t in re.findall(r"[A-Z0-9]+", s) if t not in _NOISE]
@@ -94,7 +98,8 @@ def norm(name):
 # Short names ESPN uses -> the longer names IPTV lists often use instead.
 _ALIASES = {
     "FS1": ["FOX SPORTS 1"], "FS2": ["FOX SPORTS 2"],
-    "CBSSN": ["CBS SPORTS NETWORK", "CBS SPORTS"], "BTN": ["BIG TEN NETWORK", "BIG 10 NETWORK"],
+    "CBSSN": ["CBS SPORTS NETWORK", "CBS SPORTS"],
+    "BTN": ["BIG TEN NETWORK", "BIG 10 NETWORK", "BIG TEN"], "YES": ["YES NETWORK"],
     "SECN": ["SEC NETWORK"], "ACCN": ["ACC NETWORK"], "ESPNU": ["ESPN U"],
     "NFL NET": ["NFL NETWORK"], "NFLN": ["NFL NETWORK"], "MLB NET": ["MLB NETWORK"],
     "MLBN": ["MLB NETWORK"], "NHL NET": ["NHL NETWORK"], "NBA TV": ["NBATV"],
@@ -138,18 +143,49 @@ def load_m3u(url, ttl=300):
     return parse_m3u(_get_text(url, ttl))
 
 
+def _urls(value):
+    """A setting that may hold several URLs, separated by spaces, commas or newlines."""
+    return [u for u in re.split(r"[\s,]+", value or "") if u]
+
+
+def m3u_urls(gcfg):
+    return _urls(gcfg.get("dispatcharr_m3u"))
+
+
+def load_all_m3u(gcfg, ttl=300):
+    """Channels from every Dispatcharr playlist in the settings (e.g. a few
+    profiles), as one list; a channel listed twice is kept once."""
+    out, seen = [], set()
+    for url in m3u_urls(gcfg):
+        for c in load_m3u(url, ttl):
+            if c.get("url") not in seen:
+                seen.add(c.get("url"))
+                out.append(c)
+    return out
+
+
 # --------------------------------------------------------------------------
 # Dispatcharr guide (XMLTV): finds games on rotating event channels
 # --------------------------------------------------------------------------
 _epg_locks = {}
 
 
-def epg_url(gcfg):
-    """The guide URL: set explicitly, or Dispatcharr's /output/epg next to its M3U."""
+def epg_urls(gcfg):
+    """Guide URLs: set explicitly, or each playlist's own Dispatcharr guide
+    (/output/m3u -> /output/epg, /output/m3u/NHL -> /output/epg/NHL)."""
     if gcfg.get("dispatcharr_epg"):
-        return gcfg["dispatcharr_epg"]
-    m = re.match(r"(.*)/output/m3u\b", gcfg.get("dispatcharr_m3u") or "")
-    return f"{m.group(1)}/output/epg" if m else None
+        return _urls(gcfg["dispatcharr_epg"])
+    out = []
+    for u in m3u_urls(gcfg):
+        m = re.match(r"(.*)/output/m3u(/[^/?#]+)?/?(?:[?#].*)?$", u)
+        if m and (g := f"{m.group(1)}/output/epg{m.group(2) or ''}") not in out:
+            out.append(g)
+    return out
+
+
+def epg_url(gcfg):
+    """The guide URL(s) as one string, for the settings page."""
+    return " ".join(epg_urls(gcfg)) or None
 
 
 def _xmltv_time(s):
@@ -196,6 +232,24 @@ def load_epg(url, ttl=900):
         with _cache_lock:
             _cache[key] = (time.monotonic(), data)
         return data
+
+
+def load_all_epg(urls, log=lambda m: None):
+    """Every guide in `urls`, merged. A guide that fails is logged and skipped,
+    so one broken profile doesn't hide the others; raises only if all fail."""
+    names, progs, errors = {}, [], []
+    for url in urls:
+        try:
+            d = load_epg(url)
+        except Exception as e:
+            errors.append(e)
+            log(f"Dispatcharr guide {url}: {e}")
+            continue
+        names.update(d["names"])
+        progs += d["progs"]
+    if errors and len(errors) == len(urls):
+        raise errors[0]
+    return dict(names=names, progs=progs)
 
 
 def _spans(names, title):
@@ -363,7 +417,7 @@ def plan(ccfg, gcfg, now=None, m3u=None, game=None, epg=None, log=lambda m: None
                guide=None)
     if m3u is None:
         try:
-            m3u = load_m3u(gcfg.get("dispatcharr_m3u"))
+            m3u = load_all_m3u(gcfg)
         except Exception as e:
             out["error"] = f"Dispatcharr playlist: {e}"
             log(out["error"])
@@ -390,10 +444,10 @@ def plan(ccfg, gcfg, now=None, m3u=None, game=None, epg=None, log=lambda m: None
             b, ch, url = tv[0]
             out.update(network=b["name"], channel=ch, url=url)
         else:
-            gurl = epg_url(gcfg)
-            if gurl and m3u:
+            gurls = epg_urls(gcfg)
+            if (gurls or epg is not None) and m3u:
                 try:
-                    epg = epg if epg is not None else load_epg(gurl)
+                    epg = epg if epg is not None else load_all_epg(gurls, log)
                     c, title = guide_search(game, epg, m3u, now or dt.datetime.now(dt.timezone.utc))
                     out["guide"] = dict(channel=c and c["title"], title=title)
                     if c:

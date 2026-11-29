@@ -83,7 +83,9 @@ and arm64).
 4. **Fill in the settings** (see [Settings page](#settings-page)):
    - **Server:** your Docker host's LAN address, which goes in the playlist so
      your IPTV player can reach the channels.
-   - **TV source:** Dispatcharr's playlist, `http://DISPATCHARR:9191/output/m3u`.
+   - **TV source:** Dispatcharr's playlist, `http://DISPATCHARR:9191/output/m3u`,
+     or, to search only some channels, one or more Dispatcharr profile playlists
+     separated by spaces (`…/output/m3u/Sports …/output/m3u/NHL`).
    - **Radio stations:** see [Finding radio stream URLs](#finding-radio-stream-urls).
    - **Channels:** one per team.
 5. **Add the playlist** `http://HOST:8766/channels.m3u` to your IPTV player.
@@ -162,8 +164,9 @@ stream**. If it plays there, the app can use it.
    channel whose name mentions both teams, then the channel's
    `default_network`.
 
-The guide is read from `http://DISPATCHARR:9191/output/epg`, next to the M3U,
-unless you set another URL (`dispatcharr_epg`). It's large, so it's kept for 15
+The guide is read from each playlist's own Dispatcharr guide
+(`…/output/m3u/NHL` → `…/output/epg/NHL`; the full playlist → `…/output/epg`),
+unless you set other URLs (`dispatcharr_epg`). It's large, so it's kept for 15
 minutes between reads; the first tune after that waits a few seconds for it.
 
 Names ESPN uses that don't match your Dispatcharr channel names on their own,
